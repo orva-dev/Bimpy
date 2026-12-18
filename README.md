@@ -6,7 +6,7 @@
 
 **A fast, native macOS desktop workspace for every AI model you use.**
 
-[English](README.md) · [Русский](README.ru.md)
+[English](README.md) · [Русский](README.ru.md) · [Release notes in Russian](docs/releases)
 
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-141413?style=flat-square)
 ![Universal](https://img.shields.io/badge/Universal-arm64%20%2F%20x86__64-141413?style=flat-square)
@@ -34,7 +34,7 @@ Built purely with SwiftUI, AppKit, SQLite, Keychain, PDFKit, and WebKit. Zero th
 
 ## Supported Providers
 
-See [PROVIDERS.md](PROVIDERS.md) for setup details and endpoints.
+See [PROVIDERS.md](docs/PROVIDERS.md) for setup details and endpoints.
 
 | Category | Providers |
 | :--- | :--- |
@@ -107,4 +107,4 @@ MIT — © 2026 [ORVA DEV](https://github.com/ORVA-dev)
 
 ## First steps and model workflows
 
-Use **Command–K → First steps** for setup. The chat’s **⋯** menu opens **Context Inspector**, **Model Handoff**, and **Council Mode** for the current draft. The sidebar contains **Memory Center** and **Skills Library**. Council requires two or three API/local model choices, uses one text snapshot and asks before sending. See [the sprint checklist](SPRINT_PROGRESS.md) for what to verify on a Mac.
+Use **Command–K → First steps** for setup. The chat’s **⋯** menu opens **Context Inspector**, **Model Handoff**, and **Council Mode** for the current draft. The sidebar contains **Memory Center** and **Skills Library**. Council requires two or three API/local model choices, uses one text snapshot and asks before sending.
