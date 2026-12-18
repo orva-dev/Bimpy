@@ -1,0 +1,11 @@
+.build/
+DerivedData/
+Release/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.moved-aside
+*.zip
+*.dmg
+.DS_Store
+.swiftpm/

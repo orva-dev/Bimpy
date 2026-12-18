@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Bimpy</title>
+  <path id="body" fill="#FFFFFF" d="M200 296C200 229.726 253.726 176 320 176S440 229.726 440 296V320H584C729.803 320 848 438.197 848 584S729.803 848 584 848H464C418 848 398 836 380 836C362 836 350 848 320 848C253.726 848 200 794.274 200 728Z"/>
+  <rect id="left-eye" x="436" y="476" width="88" height="160" rx="44" fill="#25211E"/>
+  <rect id="right-eye" x="612" y="476" width="88" height="160" rx="44" fill="#25211E"/>
+</svg>
