@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="Bimpy/AppIcon.icon/Assets/Bimpy.svg" width="84" height="84" alt="Bimpy" />
+<img src="docs/icon.png" width="96" height="96" alt="Bimpy" />
 
 # Bimpy
 
