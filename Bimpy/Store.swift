@@ -6,9 +6,11 @@ import UserNotifications
   @Published var error = ""
   @Published var running: [UUID: Task<Void, Never>] = [:]
   @Published var checking: Set<UUID> = []
+  @Published var quotaErrors: [UUID: String] = [:]
   func refreshQuota(_ c: Connection, quiet: Bool = false) {
     guard c.brand.agent, checking.insert(c.id).inserted else { return }
     Task {
+      quotaErrors[c.id] = nil
       defer { checking.remove(c.id) }
       do {
         if c.brand == .codex {
@@ -16,6 +18,7 @@ import UserNotifications
           guard let index = data.accounts.firstIndex(where: { $0.id == c.id }),
             let quotas = result.quotas, !quotas.isEmpty
           else {
+            quotaErrors[c.id] = tr("No quota reported. Refresh to check.")
             if !quiet { error = tr("No quota reported. Refresh to check.") }
             return
           }
@@ -24,15 +27,22 @@ import UserNotifications
         } else {
           let report = try await Agent().agyUsage(c)
           guard let index = data.accounts.firstIndex(where: { $0.id == c.id }),
-            let report, !report.isEmpty
+            let report, !parseAgyUsage(report).isEmpty
           else {
+            quotaErrors[c.id] = tr("No quota reported. Refresh to check.")
             if !quiet { error = tr("No quota reported. Refresh to check.") }
             return
           }
           data.accounts[index].agentUsage = report
           data.accounts[index].measured = Date()
         }
-      } catch { if !quiet { report(error) } }
+      } catch {
+        quotaErrors[c.id] =
+          (isRussian
+            ? "Не удалось обновить лимиты CLI. Проверьте подключение."
+            : "CLI quota refresh failed. Check connection.")
+        if !quiet { report(error) }
+      }
     }
   }
   var retry: UUID?
@@ -84,36 +94,80 @@ import UserNotifications
         ? $0.account.brand.local : pref == "subscription" && $0.account.brand.agent
     }
     let model = data.projects.first { $0.id == project }?.model ?? ""
+    let fixed = choice(UserDefaults.standard.string(forKey: "defaultModel") ?? "")
     let chat = Chat(
       project: project, temporary: temporary,
-      choice: choice(model)?.id ?? preferred?.id ?? data.recent.first(where: { choice($0) != nil })
+      choice: choice(model)?.id ?? fixed?.id ?? preferred?.id ?? data.recent.first(where: {
+        choice($0) != nil
+      })
         ?? choices.first?.id ?? "")
     data.chats.insert(chat, at: 0)
     return chat.id
   }
   func stop(_ id: UUID) { running.removeValue(forKey: id)?.cancel() }
-  func send(_ id: UUID, _ selected: Choice, _ effort: String) {
+  func contextPlan(_ chat: Chat, for selected: Choice?, excluding: Set<String>) -> ContextPlan {
+    let project = data.projects.first { $0.id == chat.project }
+    let brand = selected?.account.brand
+    return ContextPlan.make(
+      chat: chat, project: project, excluding: excluding,
+      textOnly: brand?.agent == true || brand == .apple,
+      earlierTextBudget: UserDefaults.standard.object(forKey: "historyBytes") as? Int ?? 24000,
+      memories: data.memories ?? [],
+      skills: data.skills ?? [])
+  }
+  var imageChoices: [Choice] {
+    data.accounts.flatMap { c -> [Choice] in
+      if c.brand == .google {
+        return ["gemini-3.1-flash-image", "gemini-3-pro-image"].map {
+          Choice(account: c, model: $0)
+        }
+      }
+      if c.brand == .open { return [Choice(account: c, model: "gpt-image-1.5")] }
+      if c.brand.agent { return c.options.filter { data.hidden?.contains($0.id) != true } }
+      return []
+    }
+  }
+  func send(
+    _ id: UUID, _ selected: Choice, _ effort: String, excluding: Set<String>, image: Bool = false
+  ) {
     guard let i = data.chats.firstIndex(where: { $0.id == id }), running[id] == nil,
-      choices.contains(selected)
+      image ? imageChoices.contains(selected) : choices.contains(selected)
     else { return }
     var chat = data.chats[i]
     guard !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.files.isEmpty
     else { return }
-    let project = data.projects.first { $0.id == chat.project }
-    let user = Message(user: true, text: chat.draft, files: chat.files)
+    let plan = contextPlan(chat, for: selected, excluding: excluding)
+    if (selected.account.brand.agent || selected.account.brand == .apple
+      || (image && selected.account.brand == .open))
+      && chat.files.contains(where: \.image)
+    {
+      error = tr("Text only")
+      return
+    }
     if chat.title.isEmpty {
       chat.title = String(
         (chat.draft.isEmpty ? chat.files.first?.name ?? "" : chat.draft).prefix(52)
       ).replacingOccurrences(of: "\n", with: " ")
     }
-    chat.messages.append(user)
-    let instructions =
-      ([project?.instructions ?? "", chat.summary]
-      + (project?.files ?? []).map { $0.name + "\n" + $0.body }).filter { !$0.isEmpty }.joined(
-        separator: "\n")
+    chat.digest = ConversationDigest.extract(from: chat.messages, previous: chat.digest)
+    if let user = plan.history.last {
+      chat.messages.append(user)
+      let project = data.projects.first { $0.id == chat.project }
+      if data.explicitMemoryCapture == true, project?.memoryEnabled != false,
+        let record = MemoryCapture.candidate(from: user, chat: chat)
+      {
+        let memories = data.memories ?? []
+        if !memories.contains(where: {
+          $0.projectID == record.projectID
+            && MemoryRecord.normalized($0.text) == MemoryRecord.normalized(record.text)
+        }) {
+          data.memories = memories + [record]
+        }
+      }
+    }
     let count = UsageCounter()
     let prompt = Prompt(
-      history: chat.messages.filter { $0.user || !$0.text.isEmpty }, instructions: instructions,
+      history: plan.history, instructions: plan.instructions,
       counter: count, mode: chat.agentMode ?? "")
     let answer = Message(
       user: false, text: "", brand: selected.account.brand, model: selected.model,
@@ -132,14 +186,32 @@ import UserNotifications
         flush()
       }
       do {
-        try await selected.account.brand.adapter.send(selected, prompt, effort) { part in
-          guard !Task.isCancelled, let i = self.data.chats.firstIndex(where: { $0.id == id }),
-            self.data.chats[i].messages.last?.id == answer.id
+        if image {
+          let bytes = try await Media.generateImage(selected, prompt: prompt)
+          try Task.checkCancellation()
+          guard bytes.count <= 30_000_000, let nsImage = NSImage(data: bytes),
+            let tiff = nsImage.tiffRepresentation,
+            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+            png.count <= 40_000_000
+          else { throw Issue.message("Invalid image") }
+          guard let i = data.chats.firstIndex(where: { $0.id == id }),
+            data.chats[i].messages.last?.id == answer.id
           else { return }
-          self.data.chats[i].messages[self.data.chats[i].messages.count - 1].text += part
+          data.chats[i].messages[data.chats[i].messages.count - 1].files = [
+            Attachment(name: "Bimpy.png", body: png.base64EncodedString(), image: true)
+          ]
+        } else {
+          try await selected.account.brand.adapter.send(selected, prompt, effort) { part in
+            guard !Task.isCancelled, let i = self.data.chats.firstIndex(where: { $0.id == id }),
+              self.data.chats[i].messages.last?.id == answer.id
+            else { return }
+            self.data.chats[i].messages[self.data.chats[i].messages.count - 1].text += part
+          }
         }
         try Task.checkCancellation()
-        if data.chats.first(where: { $0.id == id })?.messages.last?.text.isEmpty == true {
+        if let result = data.chats.first(where: { $0.id == id })?.messages.last,
+          result.text.isEmpty && result.files.isEmpty
+        {
           throw Issue.message("Empty response")
         }
         if selected.account.brand.agent { refreshQuota(selected.account, quiet: true) }
@@ -151,7 +223,19 @@ import UserNotifications
           try? await UNUserNotificationCenter.current().add(
             .init(identifier: answer.id.uuidString, content: n, trigger: nil))
         }
-      } catch { if !Task.isCancelled { report(error) } }
+      } catch {
+        if !Task.isCancelled, let i = data.chats.firstIndex(where: { $0.id == id }),
+          data.chats[i].messages.last?.id == answer.id
+        {
+          let message: String
+          if case Issue.message(let key) = error {
+            message = tr(key)
+          } else {
+            message = tr("Connection failed")
+          }
+          data.chats[i].messages[data.chats[i].messages.count - 1].text = message
+        }
+      }
     }
   }
 }

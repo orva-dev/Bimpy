@@ -84,13 +84,20 @@ final class Client: @unchecked Sendable {
   }
 }
 struct Agent: Adapter {
-  private static let effortOrder = ["low", "medium", "high", "xhigh"]
-  private static let effortSuffixes = ["xhigh", "high", "medium", "low"]
+  // Keep the advertised variants in display order; never synthesize a model ID.
+  private static let effortOrder = ["none", "low", "medium", "high", "xhigh", "extra", "max"]
+  private static let effortSuffixes: [(suffix: String, value: String)] = [
+    ("x-high", "xhigh"), ("xhigh", "xhigh"), ("extra", "extra"), ("medium", "medium"),
+    ("high", "high"), ("low", "low"), ("max", "max"), ("none", "none"),
+  ]
+  private static let labelledEffortPattern =
+    "\\s*\\((None|Low|Medium|High|X-?High|Extra|Max)\\)\\s*$"
 
   private static func cleanLine(_ raw: String) -> String {
     let noAnsi = raw.replacingOccurrences(
       of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]", with: "", options: .regularExpression)
-    let segment = noAnsi.split(separator: "\r", omittingEmptySubsequences: true).last.map(String.init)
+    let segment =
+      noAnsi.split(separator: "\r", omittingEmptySubsequences: true).last.map(String.init)
       ?? noAnsi
     return segment.trimmingCharacters(in: .whitespacesAndNewlines)
   }
@@ -138,15 +145,28 @@ struct Agent: Adapter {
 
       var baseID = parsed.id
       var effort = ""
-      for suffix in effortSuffixes where lowerID.hasSuffix("-" + suffix) {
-        baseID = String(parsed.id.dropLast(suffix.count + 1))
-        effort = suffix
+      let range = parsed.label.range(
+        of: labelledEffortPattern, options: [.regularExpression, .caseInsensitive])
+      let markedEffort = range.map {
+        parsed.label[$0].lowercased().filter { $0.isLetter }
+      }
+      for variant in effortSuffixes where lowerID.hasSuffix("-" + variant.suffix) {
+        // A bare product named “… Max” or an ID ending in “-none” may be a distinct model.
+        // For the newer suffixes, only group when its official display label also marks effort.
+        if ["none", "extra", "max"].contains(variant.value), markedEffort != variant.value {
+          continue
+        }
+        let candidate = String(parsed.id.dropLast(variant.suffix.count + 1))
+        guard !candidate.isEmpty else { continue }
+        baseID = candidate
+        effort = variant.value
         break
       }
 
-      var title = parsed.label.replacingOccurrences(
-        of: "\\s*\\((Low|Medium|High|XHigh)\\)\\s*$", with: "",
-        options: [.regularExpression, .caseInsensitive])
+      var title = parsed.label
+      if !effort.isEmpty, let range {
+        title = String(parsed.label[..<range.lowerBound])
+      }
       if title == "Orchestrator (Neon)" {
         title = "Orchestrator Neon"
       }
@@ -170,7 +190,7 @@ struct Agent: Adapter {
 
     var efforts: [String: [String]] = [:]
     for base in sortedModels {
-      let keys = Set(variants[base]?.keys ?? Dictionary<String, String>().keys)
+      let keys = Set(variants[base]?.keys ?? [String: String]().keys)
       let supported = effortOrder.filter { keys.contains($0) }
       if !supported.isEmpty {
         efforts[base] = supported
@@ -199,7 +219,15 @@ struct Agent: Adapter {
   }
 
   func agyUsage(_ c: Connection) async throws -> String? {
-    let usage = try Client(.agy, ["usage"])
+    if let report = try? await usageText(["usage", "--json"]), !parseAgyUsage(report).isEmpty {
+      return report
+    }
+    try Task.checkCancellation()
+    return try await usageText(["usage"])
+  }
+  private func usageText(_ args: [String]) async throws -> String? {
+    let usage = try Client(.agy, args)
+    try usage.input.fileHandleForWriting.close()
     var report = [String]()
     try await usage.read { line in
       let cleaned = Self.cleanLine(line)
@@ -264,6 +292,39 @@ struct Agent: Adapter {
       _ = try await codex(choice.account, (choice.model, p), effort, emit)
       return
     }
+    try await agyRun(choice, p, effort, emit, nil)
+  }
+  static func generatedFile(_ url: URL) -> Data? {
+    guard ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased()),
+      let values = try? url.resourceValues(forKeys: [
+        .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+      ]), values.isRegularFile == true, values.isSymbolicLink != true,
+      (values.fileSize ?? 0) < 64_000_000
+    else { return nil }
+    return try? Data(contentsOf: url)
+  }
+  static func singleGeneratedImage(in directory: URL) -> Data? {
+    guard
+      let items = try? FileManager.default.contentsOfDirectory(
+        at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+        options: [.skipsHiddenFiles])
+    else { return nil }
+    let images = items.filter { url in
+      ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased())
+        && (try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map {
+          $0.isRegularFile == true && $0.isSymbolicLink != true
+        } == true
+    }
+    guard images.count == 1, let url = images.first else { return nil }
+    return generatedFile(url)
+  }
+  func agyImage(_ choice: Choice, _ p: Prompt, _ image: @escaping (Data) -> Void) async throws {
+    try await agyRun(choice, p, "", { _ in }, image)
+  }
+  private func agyRun(
+    _ choice: Choice, _ p: Prompt, _ effort: String, _ emit: @escaping Emit,
+    _ image: ((Data) -> Void)?
+  ) async throws {
     let resolvedModel = choice.resolvedModel(effort: effort)
     var args = [
       "--model", resolvedModel, "--sandbox", "--disable-slash-commands", "--input-format",
@@ -273,7 +334,11 @@ struct Agent: Adapter {
       args.append(contentsOf: ["--mode", p.mode])
     }
     let cli = try Client(.agy, args)
-    try cli.write(["event": "user", "message": ["content": p.transcript]])
+    let instruction =
+      image == nil
+      ? ""
+      : "\nSave the generated file as Bimpy.png in the current working directory using the generation tool."
+    try cli.write(["event": "user", "message": ["content": p.transcript + instruction]])
     var got = false
     var done = false
     try await cli.read { line in
@@ -294,16 +359,22 @@ struct Agent: Adapter {
       return false
     }
     if !done { throw Issue.message("Stream interrupted") }
+    if let image, let bytes = Self.generatedFile(cli.dir.appendingPathComponent("Bimpy.png")) {
+      image(bytes)
+    }
   }
   func codex(
     _ original: Connection, _ turn: (String, Prompt)?, _ effort: String, _ emit: @escaping Emit,
-    quotaOnly: Bool = false
+    quotaOnly: Bool = false, image: ((Data) -> Void)? = nil
   ) async throws -> Connection {
     var c = original
     var done = false
-    let cli = try Client(.codex, ["app-server"])
+    var imageThread: UUID?
+    var receivedImage = false
+    let cli = try Client(
+      .codex, image == nil ? ["app-server"] : ["app-server", "--enable", "image_generation"])
     try cli.rpc(
-      1, "initialize", ["clientInfo": ["name": "bimpy", "title": "Bimpy", "version": "0.2.0"]])
+      1, "initialize", ["clientInfo": ["name": "bimpy", "title": "Bimpy", "version": "0.5.0"]])
     try await cli.read { line in
       let event = try object(Data(line.utf8))
       let method = event["method"] as? String ?? ""
@@ -318,6 +389,23 @@ struct Agent: Adapter {
         guard params["success"] as? Bool == true else { throw Issue.message("Sign-in failed") }
         try cli.rpc(2, "account/read", ["refreshToken": false])
       }
+      if let image, method == "item/completed", let item = params["item"] as? JSON,
+        item["type"] as? String == "imageGeneration"
+      {
+        if let value = item["result"] as? String, !value.isEmpty,
+          let data = Data(
+            base64Encoded: value.hasPrefix("data:image/")
+              ? String(value.split(separator: ",", maxSplits: 1).last ?? "") : value)
+        {
+          image(data)
+          receivedImage = true
+        } else if let path = item["savedPath"] as? String,
+          let bytes = Self.generatedFile(URL(fileURLWithPath: path))
+        {
+          image(bytes)
+          receivedImage = true
+        }
+      }
       if method == "item/agentMessage/delta", let text = params["delta"] as? String {
         await emit(text)
       }
@@ -329,6 +417,14 @@ struct Agent: Adapter {
       if method == "turn/completed" {
         guard (params["turn"] as? JSON)?["status"] as? String == "completed" else {
           throw Issue.message("Agent stopped")
+        }
+        if let image, !receivedImage, let imageThread {
+          let home =
+            ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+          let dir = home.appendingPathComponent("generated_images").appendingPathComponent(
+            imageThread.uuidString.lowercased())
+          if let bytes = Self.singleGeneratedImage(in: dir) { image(bytes) }
         }
         done = true
         return true
@@ -355,7 +451,9 @@ struct Agent: Adapter {
                 "model": turn.0, "sandbox": "read-only", "approvalPolicy": "never",
                 "ephemeral": true, "cwd": cli.dir.path,
                 "developerInstructions":
-                  "Answer in chat only. Do not use any tools or access files.",
+                  image != nil
+                  ? "Use only the image generation tool to generate an image. Do not execute commands or inspect files."
+                  : "Answer in chat only. Do not use any tools or access files.",
               ])
           } else {
             try cli.rpc(3, "model/list")
@@ -398,6 +496,7 @@ struct Agent: Adapter {
         guard let thread = (r["thread"] as? JSON)?["id"] as? String, let turn else {
           throw Issue.message("Agent stopped")
         }
+        imageThread = UUID(uuidString: thread)
         var args: JSON = [
           "threadId": thread, "input": [["type": "text", "text": turn.1.transcript]],
         ]

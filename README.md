@@ -9,7 +9,7 @@
 [English](README.md) · [Русский](README.ru.md)
 
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-141413?style=flat-square)
-![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-141413?style=flat-square)
+![Universal](https://img.shields.io/badge/Universal-arm64%20%2F%20x86__64-141413?style=flat-square)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-Zero_Dependencies-E5653D?style=flat-square)
 ![License: MIT](https://img.shields.io/badge/License-MIT-141413?style=flat-square)
 
@@ -25,7 +25,8 @@ Built purely with SwiftUI, AppKit, SQLite, Keychain, PDFKit, and WebKit. Zero th
 
 - **First-class Antigravity & Codex integration** — Connect once at the provider level with your existing Google or ChatGPT session. Bimpy discovers installed CLIs automatically, fetches available models and supported reasoning levels, and displays live usage limits.
 - **Independent model & effort switching** — Switch models and reasoning effort (`Low`, `Medium`, `High`, `XHigh`) directly in the composer without losing conversation context.
-- **Context window & live quota monitor** — Inspect estimated context usage (instructions, conversation, free capacity) alongside real-time Antigravity and Codex quota windows from a single popover in the composer.
+- **Context Inspector** — Open the composer context menu or the chat’s ⋯ menu. Review what the next request includes and temporarily omit individual context items. The text estimate is not a provider limit. Quotas are shown only when the provider reports them.
+- **Memory Center** — Save and search explicit global or project memories. New and imported records stay local by default. Allow individual memories to be sent with relevant requests; temporary chats do not retrieve saved memories. Import and export local JSON backups, which can include private material.
 - **Shelf** — Full-screen workspace hub for browsing attachments, chats, and projects in grid or list view, with instant document inspection and quick-start templates.
 - **Projects, branching & quick chat** — Organize chats with shared instructions and files, branch from any message, or invoke a floating quick chat window from anywhere with `⌥ Space`.
 - **Private & local by default** — Chat history lives locally in SQLite; API keys are stored in macOS Keychain. No telemetry, no cloud sync, no automatic paid fallback.
@@ -51,20 +52,22 @@ See [PROVIDERS.md](PROVIDERS.md) for setup details and endpoints.
 | `⇧ ⌘ S` | Toggle sidebar |
 | `⌥ Space` | Global quick chat (configurable in Settings) |
 | `⌘ ,` | Settings |
+| `⌘ F` / `⌘ /` | Search chats / Keyboard shortcuts |
 | `Enter` / `⇧ Enter` | Send / New line |
 
 ## Download
 
-Grab the latest `Bimpy-x.y.z.dmg` from [Releases](https://github.com/orva-dev/Bimpy/releases/latest), open it and drag **Bimpy** into **Applications**.
+Download the latest `Bimpy-x.y.z-Mac.zip` from [Releases](https://github.com/orva-dev/Bimpy/releases/latest), unzip it and move **Bimpy.app** into **Applications**.
 
 The build is ad-hoc signed (no Developer ID / notarization yet). On first launch, right-click the app → **Open**.
 
 ## Contributing
 
-Sources live in `Bimpy/`. Core logic tests run without Xcode project files:
+Open `Bimpy.xcodeproj` in Xcode and build the Bimpy scheme. Core and skill catalog tests:
 
 ```bash
 bash Tests/run.sh
+bash Tests/run-skills.sh
 ```
 
 ## Architecture
@@ -101,3 +104,7 @@ Provider brand marks are bundled in `Bimpy/Assets.xcassets`. Licensing notes are
 ## License
 
 MIT — © 2026 [ORVA DEV](https://github.com/ORVA-dev)
+
+## First steps and model workflows
+
+Use **Command–K → First steps** for setup. The chat’s **⋯** menu opens **Context Inspector**, **Model Handoff**, and **Council Mode** for the current draft. The sidebar contains **Memory Center** and **Skills Library**. Council requires two or three API/local model choices, uses one text snapshot and asks before sending. See [the sprint checklist](SPRINT_PROGRESS.md) for what to verify on a Mac.

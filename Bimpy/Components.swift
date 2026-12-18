@@ -79,404 +79,135 @@ extension Quota {
     return String(m) + " " + tr("min")
   }
 }
+struct GaugeRing: View {
+  let fraction: Double?
+  let size: CGFloat
+  var body: some View {
+    ZStack {
+      Circle().stroke(.primary.opacity(0.12), lineWidth: 3)
+      if let fraction {
+        Circle().trim(from: 0, to: CGFloat(min(1, max(0, fraction)))).stroke(
+          Color.clay, style: StrokeStyle(lineWidth: 3, lineCap: .round)
+        ).rotationEffect(.degrees(-90))
+      }
+    }.frame(width: size, height: size).animation(.easeOut(duration: 0.35), value: fraction)
+  }
+}
 struct SidebarQuota: View {
   @ObservedObject var store: Store
   let active: UUID?
-  @Binding var sheet: Sheet?
-  @Environment(\.colorScheme) var scheme
-  var provider: Connection? {
-    let agents = store.data.accounts.filter { $0.brand.agent }
-    return agents.first { $0.id == active && $0.quotas?.isEmpty == false } ?? agents.first {
-      $0.quotas?.isEmpty == false
-    } ?? agents.first
+  @AppStorage("quotaAuto") var auto = true
+  var agents: [Connection] {
+    [Brand.codex, .agy].compactMap { b in
+      store.data.accounts.first { $0.brand == b && $0.id == active }
+        ?? store.data.accounts.first { $0.brand == b }
+    }
+  }
+  struct Window {
+    let title: String
+    let order: Int
+    let fraction: Double?
+    let percent: String?
+    var line: String { quotaHoverLine(title, percentage: percent, russian: isRussian) }
+  }
+  func windows(_ account: Connection) -> [Window] {
+    if account.brand == .agy {
+      return parseAgyUsage(account.agentUsage).filter {
+        $0.group.localizedCaseInsensitiveContains("gemini") || $0.id.hasPrefix("gemini-")
+      }.map { row in
+        let date = ISO8601DateFormatter().date(from: row.reset)
+        let expired = date.map { $0 < Date() } ?? false
+        let kind = quotaHoverLabel(row.label, russian: isRussian)
+        return Window(
+          title: kind.title, order: kind.order,
+          fraction: expired ? nil : (row.fraction ?? Double(row.remaining) / 100),
+          percent: expired ? nil : row.percentLabel)
+      }.sorted { $0.order < $1.order }
+    }
+    return (account.quotas ?? []).map { q in
+      let expired = (q.reset ?? .distantFuture) < Date()
+      let kind = quotaHoverLabel(q.duration, minutes: q.minutes, russian: isRussian)
+      return Window(
+        title: kind.title, order: kind.order,
+        fraction: expired ? nil : Double(100 - q.used) / 100,
+        percent: expired ? nil : String(100 - q.used))
+    }.sorted { $0.order < $1.order }
   }
   var body: some View {
-    if let account = provider {
-      VStack(spacing: 4) {
-        HStack(spacing: 6) {
-          Button {
-            sheet = .usage
-          } label: {
-            HStack(spacing: 8) {
-              Logo(brand: account.brand, size: 17)
-              Text(tr("Usage limits")).font(.bimpyMedium)
-              Spacer(minLength: 0)
-            }.contentShape(Rectangle())
-          }.buttonStyle(.plain).help(account.name)
-          if store.checking.contains(account.id) {
-            ProgressView().controlSize(.small).frame(width: 30, height: 30)
-          } else if account.brand.agent {
-            Tool("arrow.clockwise", "Refresh") { store.refreshQuota(account) }.foregroundStyle(
-              .secondary)
+    HStack(spacing: 12) {
+      ForEach(agents) { c in
+        let rows = windows(c)
+        let tooltip =
+          rows.isEmpty
+          ? (isRussian ? "Нет данных о лимитах" : "No quota data")
+          : rows.map(\.line).joined(separator: "\n")
+        ZStack {
+          GaugeRing(fraction: rows.first?.fraction ?? nil, size: 34)
+          if rows.count > 1 {
+            GaugeRing(fraction: rows[1].fraction, size: 26)
+          }
+          if store.checking.contains(c.id) {
+            ProgressView().controlSize(.mini)
           } else {
-            Tool("chevron.right", "Usage") { sheet = .usage }
+            Logo(brand: c.brand == .agy ? .google : c.brand, size: 13)
           }
         }
-        if let quotas = account.quotas, !quotas.isEmpty {
-          Button {
-            sheet = .usage
-          } label: {
-            VStack(spacing: 8) {
-              ForEach(quotas) { q in
-                let left = 100 - q.used
-                let expired = (q.reset ?? .distantFuture) <= Date()
-                HStack(spacing: 10) {
-                  Text(q.duration).frame(minWidth: 46, alignment: .leading).fixedSize()
-                  GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                      Capsule().fill(.primary.opacity(0.09))
-                      if !expired {
-                        Capsule().fill(
-                          left < 15
-                            ? Color.red : (scheme == .dark ? Color(0xF28E6C) : Color(0xD97757))
-                        ).frame(width: g.size.width * CGFloat(left) / 100)
-                      }
-                    }
-                  }.frame(height: 5)
-                  Text(expired ? "–" : "\(left)%").monospacedDigit().frame(
-                    width: 46, alignment: .trailing)
-                }.accessibilityElement(children: .combine).accessibilityHint(tr("remaining"))
-                  .help(
-                    expired
-                      ? tr("Refresh")
-                      : tr("remaining") + " · "
-                        + (q.reset.map { tr("Resets") + " " + $0.formatted() } ?? account.name))
-              }
-            }.contentShape(Rectangle())
-          }.buttonStyle(.plain)
-        }
-      }.font(.bimpy).padding(.bottom, 10).padding(.horizontal, 4)
+        .frame(width: 40, height: 40)
+        .contentShape(Rectangle())
+        .background { QuotaHover(text: tooltip).accessibilityHidden(true) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(c.name)
+        .accessibilityValue(tooltip)
+      }
+    }.frame(maxWidth: .infinity).task(id: agents.map { $0.id.uuidString }.joined() + String(auto)) {
+      while auto && !Task.isCancelled {
+        for c in agents { store.refreshQuota(c, quiet: true) }
+        do { try await Task.sleep(for: .seconds(300)) } catch { return }
+      }
     }
   }
 }
-
-struct AgyQuotaEntry: Identifiable {
-  let id: String
-  let group: String
-  let label: String
-  let remaining: Int
-  let reset: String
-}
-
-func parseAgyUsage(_ report: String?) -> [AgyQuotaEntry] {
-  guard let report, !report.isEmpty else { return [] }
-  var entries: [AgyQuotaEntry] = []
-  for rawLine in report.components(separatedBy: .newlines) {
-    let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !line.isEmpty, !line.lowercased().hasPrefix("quota:") else { continue }
-    let pattern = #"^(.+?)\s{2,}(.+?)\s+(\d{1,3})%(?:\s+(.+))?$"#
-    guard let regex = try? NSRegularExpression(pattern: pattern),
-      let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-      let gRange = Range(match.range(at: 1), in: line),
-      let lRange = Range(match.range(at: 2), in: line),
-      let pRange = Range(match.range(at: 3), in: line),
-      let pct = Int(line[pRange])
-    else { continue }
-    let group = String(line[gRange]).trimmingCharacters(in: .whitespaces)
-    let label = String(line[lRange]).trimmingCharacters(in: .whitespaces)
-    let reset: String
-    if let rRange = Range(match.range(at: 4), in: line) {
-      reset = String(line[rRange]).trimmingCharacters(in: .whitespaces)
-    } else {
-      reset = ""
-    }
-    entries.append(
-      AgyQuotaEntry(
-        id: "\(group)-\(label)-\(entries.count)",
-        group: group, label: label, remaining: max(0, min(100, pct)), reset: reset))
-  }
-  return entries
-}
-
 struct ContextUsagePopover: View {
   @ObservedObject var store: Store
-  let chat: Chat
-  let current: Choice?
+  let plan: ContextPlan
+  let openInspector: () -> Void
   let openMemory: () -> Void
-  @Environment(\.colorScheme) var scheme
 
-  private var maxTokens: Int {
-    let model = current?.model.lowercased() ?? ""
-    if model.contains("gemini") { return 512_000 }
-    if model.contains("claude") { return 200_000 }
-    if model.contains("gpt") || model.contains("codex") { return 256_000 }
-    return 200_000
-  }
-
-  private var instructionTokens: Int {
-    let project = store.data.projects.first { $0.id == chat.project }
-    let chars =
-      (project?.instructions.count ?? 0)
-      + chat.summary.count
-      + (project?.files.reduce(0) { $0 + $1.body.count } ?? 0)
-      + chat.files.reduce(0) { $0 + ($1.image ? 1600 : $1.body.count) }
-    return max(0, chars / 4)
-  }
-
-  private var dialogTokens: Int {
-    let chars =
-      chat.messages.reduce(0) {
-        $0 + $1.text.count + $1.files.reduce(0) { $0 + ($1.image ? 1600 : $1.body.count) }
-      } + chat.draft.count
-    return max(0, chars / 4)
-  }
-
-  private var usedTokens: Int { min(maxTokens, instructionTokens + dialogTokens) }
-  private var freeTokens: Int { max(0, maxTokens - usedTokens) }
-  private var usedFraction: Double { Double(usedTokens) / Double(max(1, maxTokens)) }
-  private var usedPercent: Int { Int((usedFraction * 100).rounded()) }
-
-  private func fmtTokens(_ count: Int) -> String {
-    if count >= 1_000 {
-      let k = Double(count) / 1_000.0
-      return k >= 100 ? "\(Int(k.rounded()))K" : String(format: "%.1fK", k)
-    }
-    return "\(count)"
-  }
-
-  private var statusInfo: (title: String, color: Color) {
-    if usedPercent >= 85 { return (tr("Full"), .red) }
-    if usedPercent >= 65 { return (tr("High load"), .orange) }
-    return (tr("Normal"), Color(0x2EA8FF))
-  }
-
-  private func ringColor(remaining: Int) -> Color {
-    if remaining <= 15 { return Color(0xD96B27) }
-    if remaining <= 40 { return Color(0xD9A21B) }
-    return Color(0x4E9A47)
-  }
-
-  private func localizedAgyGroup(_ raw: String) -> String {
-    let l = raw.lowercased()
-    if l.contains("gemini") { return tr("Gemini Models") }
-    if l.contains("claude") { return tr("Claude and GPT") }
-    return raw
-  }
-
-  private func localizedAgyLabel(_ raw: String) -> String {
-    let l = raw.lowercased()
-    if l.contains("weekly") { return tr("Weekly limit") }
-    if l.contains("five hour") || l.contains("5") { return tr("5-hour limit") }
-    return raw
-  }
-
-  private func resetString(_ date: Date) -> String {
-    let diff = Int(date.timeIntervalSinceNow)
-    if diff <= 0 { return tr("Resetting soon") }
-    let days = diff / 86400
-    let hours = (diff % 86400) / 3600
-    let mins = (diff % 3600) / 60
-    if isRussian {
-      if days > 0 { return hours > 0 ? "Сброс через \(days) д \(hours) ч" : "Сброс через \(days) д" }
-      if hours > 0 { return mins > 0 ? "Сброс через \(hours) ч \(mins) мин" : "Сброс через \(hours) ч" }
-      return "Сброс через \(max(1, mins)) мин"
-    } else {
-      if days > 0 { return hours > 0 ? "Resets in \(days)d \(hours)h" : "Resets in \(days)d" }
-      if hours > 0 { return mins > 0 ? "Resets in \(hours)h \(mins)m" : "Resets in \(hours)h" }
-      return "Resets in \(max(1, mins))m"
-    }
-  }
-
-  private func quotaRow(title: String, subtitle: String, remaining: Int) -> some View {
-    let color = ringColor(remaining: remaining)
-    return HStack(alignment: .center, spacing: 10) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.system(size: 13))
-        if !subtitle.isEmpty {
-          Text(subtitle).font(.system(size: 11.5)).foregroundStyle(.secondary)
-        }
-      }
-      Spacer(minLength: 8)
-      Text("\(remaining)% " + tr("left"))
-        .font(.system(size: 12.5, weight: .medium))
-        .monospacedDigit()
-        .foregroundStyle(remaining <= 15 ? color : .secondary)
-      ZStack {
-        Circle().stroke(.primary.opacity(0.14), lineWidth: 2.5)
-        Circle()
-          .trim(from: 0, to: CGFloat(remaining) / 100.0)
-          .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-          .rotationEffect(.degrees(-90))
-      }.frame(width: 17, height: 17)
-    }
-  }
-
-  private var agents: [Connection] {
-    store.data.accounts.filter { $0.brand.agent }
-  }
-
+  @AppStorage("tokenTarget") var target = 32000
   var body: some View {
-    HStack(alignment: .top, spacing: 0) {
-      VStack(spacing: 14) {
-        HStack {
-          Text(fmtTokens(maxTokens)).font(.system(size: 12)).foregroundStyle(.secondary)
-          Spacer()
-          Text("\(usedPercent)%").font(.system(size: 14, weight: .semibold)).monospacedDigit()
-        }
-        Spacer(minLength: 4)
-        HStack(spacing: 10) {
-          GeometryReader { g in
-            let fillH = max(14, g.size.height * CGFloat(usedFraction))
-            ZStack(alignment: .bottom) {
-              Capsule()
-                .fill(scheme == .dark ? Color(0x333330) : Color(0xE6E4DD))
-                .overlay {
-                  Capsule().stroke(.primary.opacity(0.12), lineWidth: 1)
-                }
-              Capsule()
-                .fill(
-                  LinearGradient(
-                    colors: usedPercent >= 85
-                      ? [Color.red.opacity(0.85), Color.red]
-                      : usedPercent >= 65
-                        ? [Color.orange.opacity(0.8), Color.clay]
-                        : [Color(0x52C7FF), Color(0x1E6BFF)],
-                    startPoint: .top, endPoint: .bottom))
-                .frame(height: min(g.size.height - 6, fillH))
-                .padding(3)
-            }
-          }.frame(width: 34, height: 168)
-
-          VStack(alignment: .leading) {
-            Text(fmtTokens(maxTokens * 3 / 4))
-            Spacer()
-            Text(fmtTokens(maxTokens / 2))
-            Spacer()
-            Text(fmtTokens(maxTokens / 4))
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        Text(tr("Context window")).font(.system(size: 14, weight: .semibold))
+        let ratio = Double(plan.approximateTextTokens) / Double(max(1, target))
+        HStack(spacing: 16) {
+          GaugeRing(fraction: ratio, size: 52).overlay {
+            Text(ratio.formatted(.percent.precision(.fractionLength(0)))).font(
+              .caption.monospacedDigit())
           }
-          .font(.system(size: 10.5))
-          .monospacedDigit()
+          VStack(alignment: .leading, spacing: 4) {
+            Text("≈ " + plan.approximateTextTokens.formatted() + " / " + target.formatted()).font(
+              .title3.monospacedDigit())
+            Text(isRussian ? "Ориентир из настроек" : "Target set in preferences").foregroundStyle(
+              .secondary)
+          }
+        }.padding(.vertical, 8)
+        Text(tr("Image tokens and provider overhead are not included.")).font(.caption)
           .foregroundStyle(.secondary)
-          .frame(height: 150)
+        Divider()
+        HStack {
+          Text(isRussian ? "Включено блоков" : "Included blocks")
+          Spacer()
+          Text(String(plan.entries.filter { $0.included }.count))
         }
-        Spacer(minLength: 4)
-        Text(statusInfo.title.uppercased())
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(statusInfo.color)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 5)
-          .background(statusInfo.color.opacity(0.14), in: Capsule())
-      }
-      .padding(16)
-      .frame(width: 124)
-
-      Divider()
-
-      ScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-          HStack {
-            Text(tr("Context window")).font(.system(size: 14, weight: .semibold))
-            Spacer()
-            Text("\(fmtTokens(usedTokens)) / \(fmtTokens(maxTokens))")
-              .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-          }
-
-          GeometryReader { g in
-            let w = g.size.width
-            let instrW = w * CGFloat(Double(instructionTokens) / Double(max(1, maxTokens)))
-            let dialogW = w * CGFloat(Double(dialogTokens) / Double(max(1, maxTokens)))
-            ZStack(alignment: .leading) {
-              Capsule().fill(.primary.opacity(0.1))
-              HStack(spacing: 0) {
-                Rectangle().fill(Color(0x32C0FF)).frame(width: min(w, max(instructionTokens > 0 ? 4 : 0, instrW)))
-                Rectangle().fill(Color(0x4E91FF)).frame(width: min(max(0, w - instrW), max(dialogTokens > 0 ? 4 : 0, dialogW)))
-              }.clipShape(Capsule())
-            }
-          }.frame(height: 6)
-
-          VStack(spacing: 6) {
-            breakdownRow(Color(0x32C0FF), tr("Instructions & files"), fmtTokens(instructionTokens))
-            breakdownRow(Color(0x4E91FF), tr("Conversation"), fmtTokens(dialogTokens))
-            breakdownRow(.secondary.opacity(0.45), tr("Free"), fmtTokens(freeTokens))
-          }
-
-          HStack {
-            Button(tr("Context summary")) { openMemory() }
-              .buttonStyle(.link).font(.system(size: 12))
-            Spacer()
-          }
-
-          if !agents.isEmpty {
-            Divider()
-            HStack {
-              Text(tr("Usage")).font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-              Spacer()
-              let busy = agents.contains { store.checking.contains($0.id) }
-              if busy {
-                ProgressView().controlSize(.mini)
-              } else {
-                Button {
-                  for a in agents { store.refreshQuota(a, quiet: true) }
-                } label: {
-                  Image(systemName: "arrow.clockwise").font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                }.buttonStyle(.plain).help(tr("Refresh"))
-              }
-            }
-
-            ForEach(agents) { account in
-              if account.brand == .agy {
-                let entries = parseAgyUsage(account.agentUsage)
-                if entries.isEmpty {
-                  HStack {
-                    Text(account.name).font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Text(tr("No quota reported. Refresh to check."))
-                      .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                  }
-                } else {
-                  let groups = Array(NSOrderedSet(array: entries.map(\.group))) as? [String] ?? []
-                  ForEach(groups, id: \.self) { g in
-                    VStack(alignment: .leading, spacing: 8) {
-                      Text(localizedAgyGroup(g)).font(.system(size: 13, weight: .semibold))
-                      ForEach(entries.filter { $0.group == g }) { entry in
-                        quotaRow(
-                          title: localizedAgyLabel(entry.label),
-                          subtitle: entry.reset.isEmpty ? "" : (tr("Resets") + " " + entry.reset),
-                          remaining: entry.remaining)
-                      }
-                    }.padding(.top, 2)
-                  }
-                }
-              } else if account.brand == .codex {
-                VStack(alignment: .leading, spacing: 8) {
-                  Text(account.name).font(.system(size: 13, weight: .semibold))
-                  if let quotas = account.quotas, !quotas.isEmpty {
-                    ForEach(quotas) { q in
-                      let left = max(0, min(100, 100 - q.used))
-                      quotaRow(
-                        title: q.duration,
-                        subtitle: q.reset.map(resetString) ?? "",
-                        remaining: left)
-                    }
-                  } else {
-                    Text(tr("No quota reported. Refresh to check."))
-                      .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                  }
-                }.padding(.top, 2)
-              }
-            }
-          }
+        HStack {
+          Text(isRussian ? "Изображения" : "Images")
+          Spacer()
+          Text(String(plan.imageCount))
         }
-        .padding(16)
-      }
-      .frame(width: 300)
-    }
-    .frame(maxHeight: 420)
-    .onAppear {
-      for a in agents {
-        let stale = a.measured.map { Date().timeIntervalSince($0) > 120 } ?? true
-        if stale { store.refreshQuota(a, quiet: true) }
-      }
-    }
-  }
-
-  private func breakdownRow(_ color: Color, _ label: String, _ value: String) -> some View {
-    HStack(spacing: 8) {
-      Circle().fill(color).frame(width: 7, height: 7)
-      Text(label).font(.system(size: 12.5)).foregroundStyle(.secondary)
-      Spacer()
-      Text(value).font(.system(size: 12.5, weight: .medium)).monospacedDigit()
-    }
+        Divider()
+        Button(tr("Context Inspector"), action: openInspector).buttonStyle(.link)
+        Button(tr("Memory Center"), action: openMemory).buttonStyle(.link)
+      }.padding(20)
+    }.frame(width: 340, height: 316)
   }
 }

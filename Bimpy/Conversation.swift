@@ -11,22 +11,42 @@ struct Conversation: View {
   @Local var warning = ""
   @Local var targeted = false
   @Local var hovering: UUID?
-  @Local var showPlusMenu = false
+  @AppStorage("sendCommand") var sendCommand = false
   @Local var showContextPopover = false
-  @Local var hoveredPlusItem: String?
+  @Local var outputMode: Bool? = nil
   @Local var hoveredChip: String?
-  @AppStorage("profileName") var profileName = NSFullUserName()
   @Environment(\.accessibilityVoiceOverEnabled) var voiceOver
+  @Local private var showsContext = false
+  @Local private var showsHandoff = false
+  @Local private var showsCouncil = false
+  @Local private var followsLatest = true
+  @Local private var contextOmissions: Set<String> = []
   @FocusState var typing: Bool
   @Environment(\.colorScheme) var scheme
   @Environment(\.accessibilityReduceMotion) var reduced
-  var current: Choice? { store.choice(chat.choice) }
+  var media: Bool { chat.mediaMode == "image" }
+  var current: Choice? {
+    media
+      ? (store.imageChoices.first { $0.id == chat.choice } ?? store.imageChoices.first)
+      : store.choice(chat.choice)
+  }
+  var wantsImage: Bool { media || (outputMode ?? Media.isImageRequest(chat.draft)) }
+  var recipient: Choice? {
+    guard let current else { return nil }
+    return wantsImage ? Media.imageChoice(current) : current
+  }
+  func sendNow() {
+    if let c = recipient {
+      store.send(chat.id, c, effort, excluding: contextOmissions, image: wantsImage)
+      outputMode = nil
+    }
+  }
   var busy: Bool { store.running[chat.id] != nil }
   var body: some View {
     VStack(spacing: 0) {
       header
       if chat.messages.isEmpty {
-        Spacer(minLength: 4)
+        Spacer(minLength: 0)
         if !quick {
           ViewThatFits(in: .vertical) {
             welcome
@@ -41,12 +61,13 @@ struct Conversation: View {
         .bottom, quick ? 16 : (chat.messages.isEmpty ? 16 : 28)
       ).padding(.top, 12)
       if chat.messages.isEmpty && !quick {
-        starterChips.padding(.horizontal, 24)
+        if !media { starterChips.padding(.horizontal, 24) }
         if store.data.accounts.isEmpty {
           Button(tr("Add connection")) { sheet = .connections }.buttonStyle(.plain)
             .foregroundStyle(.secondary).padding(.top, 14)
         }
         Spacer(minLength: 0)
+        Color.clear.frame(height: 48)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -56,6 +77,20 @@ struct Conversation: View {
         store.retry = nil
         DispatchQueue.main.async { submit() }
       }
+    }
+    .onChange(of: chat.id) { contextOmissions = [] }
+    .sheet(isPresented: $showsContext) { contextInspector }
+    .sheet(isPresented: $showsCouncil) {
+      CouncilView(
+        choices: store.choices,
+        plan: store.contextPlan(chat, for: nil, excluding: contextOmissions),
+        selectedModelID: chat.choice)
+    }
+    .sheet(isPresented: $showsHandoff) {
+      let project = store.data.projects.first { $0.id == chat.project }
+      ModelHandoffView(
+        source: chat, choices: store.choices,
+        openBranch: branch, text: HandoffPackage.draft(from: chat, project: project))
     }
     .onChange(of: chat.choice) {
       typing = true
@@ -77,7 +112,9 @@ struct Conversation: View {
       isPresented: Binding(get: { !warning.isEmpty }, set: { if !$0 { warning = "" } })
     ) {
       Button(tr("Cancel"), role: .cancel) {}
-      Button(tr("Send")) { if let current { store.send(chat.id, current, effort) } }
+      Button(tr("Send")) {
+        sendNow()
+      }
     } message: {
       Text(warning)
     }
@@ -85,139 +122,48 @@ struct Conversation: View {
   var header: some View {
     HStack(spacing: 8) {
       if !quick { Tool("sidebar.left", "Toggle sidebar", toggle) }
-      Text(chat.temporary ? tr("Temporary chat") : chat.label).fontWeight(.medium).lineLimit(1)
+      Text(
+        media && chat.title.isEmpty
+          ? (isRussian ? "Медиастудия" : "Studio")
+          : chat.temporary ? tr("Temporary chat") : chat.label
+      ).fontWeight(.medium).lineLimit(1)
       Spacer()
 
       Menu {
-        Button(tr("Context summary")) { sheet = .memory }
+        Button(tr("Context Inspector")) { showsContext = true }
+        Button(tr("Memory Center")) { sheet = .memoryCenter }
+        Button(tr("Skills Library")) { sheet = .skills }
+        Button(tr("Council Mode")) { showsCouncil = true }
+          .disabled(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+        Button(tr("Model Handoff")) { showsHandoff = true }
+          .disabled(chat.messages.isEmpty || store.choices.isEmpty || busy)
+
         Button(tr("Export Markdown")) { export() }
         Button(tr("Connections")) { sheet = .connections }
-        Button(tr("New chat")) { branch(Chat(temporary: quick, choice: chat.choice)) }
+        Button(tr("New chat")) {
+          branch(Chat(temporary: quick, choice: chat.choice, mediaMode: chat.mediaMode))
+        }
+        if media { Button(isRussian ? "Генерация видео" : "Generate video") { sheet = .studio } }
       } label: {
         Image(systemName: "ellipsis").frame(width: 28, height: 30)
       }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     }.tint(.primary).padding(.horizontal, 20).frame(height: 48)
   }
-  func greetingTitle(at now: Date) -> String {
-    let cal = Calendar.current
-    let hour = cal.component(.hour, from: now)
-    let day = cal.ordinality(of: .day, in: .year, for: now) ?? 1
-    let halfHour = hour * 2 + (cal.component(.minute, from: now) / 30)
-
-    let ru = isRussian
-    let pool: [String]
-    switch hour {
-    case 5..<12:
-      pool =
-        ru
-        ? [
-          "Доброе утро, {name}",
-          "Кофе уже налит, {name}?",
-          "С чего стартанём, {name}?",
-          "Свежая голова, {name} - погнали",
-          "Первая задача дня, {name}?",
-          "Рано встал, {name} - уважение",
-          "Утренний разгон, {name}",
-        ]
-        : [
-          "Good morning, {name}",
-          "Coffee ready, {name}?",
-          "What are we kicking off, {name}?",
-          "Fresh start, {name}",
-          "First thing on the list, {name}?",
-          "Up early, {name} - nice",
-          "Morning momentum, {name}",
-        ]
-    case 12..<18:
-      pool =
-        ru
-        ? [
-          "Добрый день, {name}",
-          "Что сегодня разбираем, {name}?",
-          "В рабочем потоке, {name}?",
-          "Давай добьём задачу, {name}",
-          "Есть идея, {name}? Кидай сюда",
-          "Погнали собирать, {name}",
-          "На чём сфокусируемся, {name}?",
-        ]
-        : [
-          "Good afternoon, {name}",
-          "What are we tackling, {name}?",
-          "In the zone, {name}?",
-          "Let's ship something, {name}",
-          "Got an idea, {name}? Drop it here",
-          "What's next on deck, {name}?",
-          "Time to build, {name}",
-        ]
-    case 18..<23:
-      pool =
-        ru
-        ? [
-          "Добрый вечер, {name}",
-          "Ещё один рывок, {name}?",
-          "Вечерняя смена, {name}?",
-          "Доделываем дела, {name}?",
-          "Спокойный вечерний фокус, {name}",
-          "Идеи приходят к вечеру, {name}",
-          "Что в планах на вечер, {name}?",
-        ]
-        : [
-          "Good evening, {name}",
-          "One more push, {name}?",
-          "Evening shift, {name}?",
-          "Wrapping things up, {name}?",
-          "Quiet evening focus, {name}",
-          "Best ideas hit late, {name}",
-          "Evening plans, {name}?",
-        ]
-    default:
-      pool =
-        ru
-        ? [
-          "Ты теперь ночная сова, {name}?",
-          "Не спится, {name}? Мне тоже",
-          "Ночной режим, {name}",
-          "Все спят, а мы работаем, {name}",
-          "Поздний заход, {name} - по делу?",
-          "В ночи думается чище, {name}",
-          "Ночной штурм, {name}?",
-        ]
-        : [
-          "Night owl mode, {name}?",
-          "Still up, {name}? Same here",
-          "Late night session, {name}",
-          "Everyone's asleep, we're building, {name}",
-          "Midnight spark, {name}?",
-          "Quiet hours, sharp mind, {name}",
-          "Burning the midnight oil, {name}?",
-        ]
-    }
-
-    let seed = abs(chat.id.hashValue &+ day * 97 &+ halfHour * 13)
-    let template = pool[seed % pool.count]
-
-    let cleanName = (profileName.isEmpty ? NSFullUserName() : profileName)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    let firstName = cleanName.split(separator: " ").first.map(String.init) ?? cleanName
-    if firstName.isEmpty {
-      return template
-        .replacingOccurrences(of: ", {name}", with: "")
-        .replacingOccurrences(of: "{name}", with: "")
-        .trimmingCharacters(in: .whitespaces)
-    }
-    return template.replacingOccurrences(of: "{name}", with: firstName)
-  }
   var welcome: some View {
-    TimelineView(.periodic(from: .now, by: 1800)) { context in
-      HStack(spacing: 14) {
+    HStack(spacing: 12) {
+      if media {
+        Image(systemName: "photo.on.rectangle.angled").font(.system(size: 30)).foregroundStyle(
+          Color.clay)
+      } else {
         Mark(size: 32)
-        Text(greetingTitle(at: context.date))
-          .font(.system(size: 32, weight: .regular, design: .serif))
-          .lineLimit(1)
-          .minimumScaleFactor(0.72)
-          .contentTransition(.opacity)
       }
-    }.padding(.bottom, 22)
+      Text(
+        media
+          ? (isRussian ? "Что создадим?" : "What shall we create?")
+          : (isRussian ? "С чего начнём?" : "Where shall we start?")
+      )
+      .font(.system(size: 32, design: .serif)).lineLimit(1).minimumScaleFactor(0.7)
+    }.padding(.bottom, 12)
   }
   var starterChips: some View {
     let items: [(id: String, icon: String, title: String, prompt: String)] = [
@@ -227,7 +173,16 @@ struct Conversation: View {
       ("life", "list.bullet.clipboard", "Plan chip", "Starter prompt life"),
       ("choice", "bolt", "Spark", "Starter prompt choice"),
     ]
-    return HStack(spacing: 8) {
+    return ViewThatFits(in: .horizontal) {
+      starterButtons(items)
+      starterButtons(Array(items.prefix(3)))
+      starterButtons(Array(items.prefix(2)))
+    }
+  }
+  func starterButtons(_ items: [(id: String, icon: String, title: String, prompt: String)])
+    -> some View
+  {
+    HStack(spacing: 8) {
       ForEach(items, id: \.id) { item in
         Button {
           chat.draft = tr(item.prompt)
@@ -251,32 +206,59 @@ struct Conversation: View {
             if over { hoveredChip = item.id } else if hoveredChip == item.id { hoveredChip = nil }
           }
       }
-    }.padding(.top, 2)
+    }.fixedSize().padding(.top, 2)
   }
-  var selector: some View {
-    Button {
-      picker.toggle()
-    } label: {
-      HStack(spacing: 6) {
-        if let c = current {
-          Logo(c, size: 17)
-          Text(c.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-          if c.levels.isEmpty {
+  @ViewBuilder var selector: some View {
+    if media {
+      Menu {
+        ForEach(store.imageChoices) { c in
+          Button {
+            chat.choice = c.id
+          } label: {
+            Label(
+              c.account.name + " · " + c.title,
+              systemImage: c.id == current?.id ? "checkmark" : "photo")
+          }
+        }
+        Divider()
+        Button(tr("Add connection")) { sheet = .connections }
+      } label: {
+        HStack(spacing: 6) {
+          if let current {
+            Logo(current, size: 16)
+            Text(current.title).lineLimit(1)
+          } else {
+            Text(tr("Choose model"))
+          }
+          Image(systemName: "chevron.down").font(.caption2)
+        }.frame(height: 34)
+      }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    } else {
+      Button {
+        picker.toggle()
+      } label: {
+        HStack(spacing: 6) {
+          if let c = current {
+            Logo(c, size: 17)
+            Text(c.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+            if c.levels.isEmpty {
+              Image(systemName: "chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+          } else {
+            Text(tr("Choose model"))
             Image(systemName: "chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
           }
-        } else {
-          Text(tr("Choose model"))
-          Image(systemName: "chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+        }.contentTransition(.opacity).animation(reduced ? nil : .snappy, value: chat.choice)
+          .padding(
+            .horizontal, 6
+          ).frame(height: 32).contentShape(Rectangle())
+      }.buttonStyle(.plain).help(tr("Switch model") + "  ⇧⌘M")
+        .popover(isPresented: $picker, arrowEdge: .top) {
+          ModelMenu(store: store, selected: $chat.choice, effort: $chat.reasoning) { page in
+            sheet = page
+          }
         }
-      }.contentTransition(.opacity).animation(reduced ? nil : .snappy, value: chat.choice).padding(
-        .horizontal, 6
-      ).frame(height: 32).contentShape(Rectangle())
-    }.buttonStyle(.plain).help(tr("Switch model") + "  ⇧⌘M")
-      .popover(isPresented: $picker, arrowEdge: .top) {
-        ModelMenu(store: store, selected: $chat.choice, effort: $chat.reasoning) { page in
-          sheet = page
-        }
-      }
+    }
   }
   func effortLabel(_ level: String) -> String {
     if level.isEmpty { return tr("Default") }
@@ -360,125 +342,99 @@ struct Conversation: View {
       store.error = tr("Clipboard is empty")
     }
   }
-  func plusRow(
-    _ id: String, icon: String, color: Color, title: String, trailing: String? = nil,
-    action: @escaping () -> Void
-  ) -> some View {
-    Button {
-      showPlusMenu = false
-      action()
-    } label: {
-      HStack(spacing: 11) {
-        Image(systemName: icon).font(.system(size: 14, weight: .medium)).foregroundStyle(color)
-          .frame(width: 20)
-        Text(title).font(.bimpy).foregroundStyle(color == .primary ? .primary : color)
-        Spacer(minLength: 12)
-        if let trailing {
-          Text(trailing).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.clay)
-        }
-      }
-      .padding(.horizontal, 10)
-      .frame(height: 34)
-      .background(
-        .primary.opacity(hoveredPlusItem == id ? 0.06 : 0), in: .rect(cornerRadius: 8)
-      )
-      .contentShape(Rectangle())
-    }.buttonStyle(.plain)
-      .onHover { over in
-        if over { hoveredPlusItem = id } else if hoveredPlusItem == id { hoveredPlusItem = nil }
-      }
-  }
   func addFiles() {
     let p = NSOpenPanel()
     p.allowsMultipleSelection = true
     p.begin { response in if response == .OK { p.urls.forEach(attach) } }
   }
   var additions: some View {
-    Button {
-      showPlusMenu.toggle()
+    Menu {
+      if !media {
+        Button {
+          outputMode = true
+          typing = true
+        } label: {
+          Label(isRussian ? "Создать изображение" : "Generate image", systemImage: "photo")
+        }
+        Button {
+          outputMode = false
+          typing = true
+        } label: {
+          Label(isRussian ? "Ответ текстом" : "Text reply", systemImage: "text.bubble")
+        }
+        Divider()
+      }
+      Button {
+        addFiles()
+      } label: {
+        Label(tr("Files"), systemImage: "paperclip")
+      }
+      Button {
+        screenshot()
+      } label: {
+        Label(tr("Screenshot"), systemImage: "camera.viewfinder")
+      }
+      Button {
+        pasteFromClipboard()
+      } label: {
+        Label(tr("Clipboard"), systemImage: "doc.on.clipboard")
+      }
+      Divider()
+      if !store.data.projects.isEmpty {
+        Menu(tr("Folder")) {
+          Button(tr("None")) { chat.project = nil }
+          ForEach(store.data.projects) { p in
+            Button((chat.project == p.id ? "✓ " : "") + p.name) { chat.project = p.id }
+          }
+        }
+      }
+      Button {
+        sheet = .skills
+      } label: {
+        Label(tr("Skills Library"), systemImage: "square.stack")
+      }
+      Button {
+        branch(Chat(choice: store.imageChoices.first?.id ?? "", mediaMode: "image"))
+      } label: {
+        Label(isRussian ? "Медиастудия" : "Studio", systemImage: "photo")
+      }
+      Divider()
+      Button {
+        sheet = .connections
+      } label: {
+        Label(tr("Connections"), systemImage: "link")
+      }
     } label: {
-      Image(systemName: "plus").font(.system(size: 15, weight: .regular))
-        .frame(width: 30, height: 30).contentShape(Rectangle())
+      Image(systemName: "plus").frame(width: 32, height: 32)
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel(tr("Add"))
-    .help(tr("Add"))
-    .popover(isPresented: $showPlusMenu, arrowEdge: .top) {
-      VStack(alignment: .leading, spacing: 2) {
-        plusRow("files", icon: "paperclip", color: .blue, title: tr("Files")) { addFiles() }
-        if !store.data.projects.isEmpty {
-          Menu {
-            Button(tr("None")) {
-              chat.project = nil
-              showPlusMenu = false
-            }
-            ForEach(store.data.projects) { p in
-              Button {
-                chat.project = p.id
-                showPlusMenu = false
-              } label: {
-                Label(p.name, systemImage: p.id == chat.project ? "checkmark" : "folder")
-              }
-            }
-          } label: {
-            HStack(spacing: 11) {
-              Image(systemName: "folder").font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.blue).frame(width: 20)
-              Text(tr("Folder")).font(.bimpy).foregroundStyle(.blue)
-              Spacer(minLength: 12)
-              Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background(
-              .primary.opacity(hoveredPlusItem == "folder" ? 0.06 : 0), in: .rect(cornerRadius: 8)
-            )
-            .contentShape(Rectangle())
-          }.menuStyle(.borderlessButton).menuIndicator(.hidden)
-            .onHover { over in
-              if over { hoveredPlusItem = "folder" }
-              else if hoveredPlusItem == "folder" { hoveredPlusItem = nil }
-            }
-        }
-        plusRow("screenshot", icon: "camera.viewfinder", color: .primary, title: tr("Screenshot")) {
-          screenshot()
-        }
-        plusRow("clipboard", icon: "doc.on.clipboard", color: .green, title: tr("Clipboard")) {
-          pasteFromClipboard()
-        }
-        plusRow("memory", icon: "bookmark", color: .primary, title: tr("Context summary")) {
-          sheet = .memory
-        }
-        plusRow(
-          "connections", icon: "link", color: .primary, title: tr("Connections"),
-          trailing: tr("Configure")
-        ) {
-          sheet = .connections
-        }
-      }.padding(8).frame(width: 224)
-    }
+    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(tr("Add"))
   }
+  @AppStorage("tokenTarget") var tokenTarget = 32000
   var contextRing: some View {
-    let chars = chat.messages.reduce(0) { $0 + $1.text.count } + chat.draft.count
-    let progress = min(1.0, max(0.08, Double(chars) / 60_000.0))
-    return Button {
+    Button {
       showContextPopover.toggle()
     } label: {
-      ZStack {
-        Circle().stroke(.primary.opacity(0.14), lineWidth: 2)
-        Circle()
-          .trim(from: 0, to: progress)
-          .stroke(.secondary.opacity(0.65), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-          .rotationEffect(.degrees(-90))
-      }.frame(width: 15, height: 15).frame(width: 26, height: 26).contentShape(Rectangle())
+      let plan = store.contextPlan(chat, for: current, excluding: contextOmissions)
+      HStack(spacing: 5) {
+        GaugeRing(
+          fraction: Double(plan.approximateTextTokens) / Double(max(1, tokenTarget)), size: 16)
+        Text("≈" + plan.approximateTextTokens.formatted()).font(.caption.monospacedDigit())
+      }.frame(height: 32).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityLabel(tr("Context window"))
     .help(tr("Context window"))
     .popover(isPresented: $showContextPopover, arrowEdge: .top) {
-      ContextUsagePopover(store: store, chat: chat, current: current) {
-        showContextPopover = false
-        sheet = .memory
-      }
+      ContextUsagePopover(
+        store: store, plan: store.contextPlan(chat, for: current, excluding: contextOmissions),
+        openInspector: {
+          showContextPopover = false
+          DispatchQueue.main.async { showsContext = true }
+        },
+        openMemory: {
+          showContextPopover = false
+          DispatchQueue.main.async { sheet = .memoryCenter }
+        })
     }
   }
   var composer: some View {
@@ -509,37 +465,34 @@ struct Conversation: View {
           .primary.opacity(0.055), in: Capsule()
         ).padding(.horizontal, 4)
       }
-      TextField(tr("Ask anything"), text: $chat.draft, axis: .vertical).textFieldStyle(.plain).font(
+      TextField(
+        media ? (isRussian ? "Опишите изображение…" : "Describe an image…") : tr("Ask anything"),
+        text: $chat.draft, axis: .vertical
+      ).textFieldStyle(.plain).font(
         .system(size: 15)
       ).lineLimit(1...7).focused($typing).padding(.horizontal, 6).padding(.top, 4).padding(
         .bottom, 6
       )
       .onKeyPress(.return, phases: .down) { key in
-        if key.modifiers.contains(.shift) { return .ignored }
+        if (sendCommand && !key.modifiers.contains(.command)) || key.modifiers.contains(.shift) {
+          return .ignored
+        }
         submit()
         return .handled
       }
       HStack(spacing: 4) {
         additions
-        Button {
-          addFiles()
-        } label: {
-          Image(systemName: "arrow.down.to.line").font(.system(size: 14))
-            .frame(width: 28, height: 28).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(.secondary).help(tr("Add files or photos"))
-        Button {
-          sheet = .memory
-        } label: {
-          Image(systemName: "bookmark").font(.system(size: 14))
-            .frame(width: 28, height: 28).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(.secondary).help(tr("Context summary"))
         selector.layoutPriority(1)
-        if let c = current, !c.levels.isEmpty {
+        if !media, let c = current, !c.levels.isEmpty {
           effortSelector(c)
         }
         Spacer(minLength: 4)
-        if current?.account.brand == .agy {
+        if !media, current?.account.brand == .agy {
           modeSelector
+        }
+        if wantsImage {
+          Label(isRussian ? "Изображение" : "Image", systemImage: "photo").font(.caption)
+            .foregroundStyle(Color.clay)
         }
         contextRing
         Tool("mic", "Dictate") {
@@ -571,10 +524,9 @@ struct Conversation: View {
     .overlay {
       RoundedRectangle(cornerRadius: 24).stroke(
         targeted
-          ? Color.clay : Color.clay.opacity(typing ? 0.55 : (scheme == .dark ? 0.28 : 0.36)),
+          ? Color.clay : Color.primary.opacity(typing ? 0.18 : 0.09),
         lineWidth: targeted ? 2 : 1.25)
     }
-    .shadow(color: Color.clay.opacity(typing ? 0.14 : 0.06), radius: 10, y: 2)
     .shadow(color: .black.opacity(scheme == .dark ? 0.22 : 0.045), radius: 10, y: 4)
     .frame(maxWidth: 760)
   }
@@ -585,8 +537,27 @@ struct Conversation: View {
           ForEach(chat.messages) { m in message(m) }
           Color.clear.frame(height: 1).id("end")
         }.padding(24).frame(maxWidth: 796).frame(maxWidth: .infinity)
-      }.defaultScrollAnchor(.bottom, for: .initialOffset).onChange(of: chat.messages.last?.text) {
-        proxy.scrollTo("end", anchor: .bottom)
+      }
+      .defaultScrollAnchor(.bottom, for: .initialOffset)
+      .onScrollGeometryChange(for: Bool.self) { geometry in
+        geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
+          < 120
+      } action: { _, nearBottom in
+        followsLatest = nearBottom
+      }
+      .onChange(of: chat.messages.last.map { $0.text + String($0.files.count) }) {
+        if followsLatest { proxy.scrollTo("end", anchor: .bottom) }
+      }
+      .overlay(alignment: .bottomTrailing) {
+        if !followsLatest {
+          Button {
+            proxy.scrollTo("end", anchor: .bottom)
+            followsLatest = true
+          } label: {
+            Label(tr("Jump to latest"), systemImage: "arrow.down")
+          }
+          .padding(12)
+        }
       }
     }
   }
@@ -606,13 +577,60 @@ struct Conversation: View {
   }
   func message(_ m: Message) -> some View {
     VStack(alignment: m.user ? .trailing : .leading, spacing: 6) {
-      ForEach(m.files) { f in file(f) }
+      if !m.user, let model = m.brand {
+        HStack(spacing: 6) {
+          Logo(brand: model, size: 16)
+          Text(m.model).font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      ForEach(m.files) { f in
+        if !m.user, let image = f.preview {
+          VStack(alignment: .leading, spacing: 8) {
+            Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 560, maxHeight: 480)
+              .clipShape(.rect(cornerRadius: 12))
+              .onTapGesture { inspector = f }
+            HStack {
+              Button {
+                inspector = f
+              } label: {
+                Label(
+                  isRussian ? "Открыть" : "Open", systemImage: "arrow.up.left.and.arrow.down.right")
+              }
+              Button {
+                saveImage(f)
+              } label: {
+                Label(isRussian ? "Сохранить" : "Save", systemImage: "square.and.arrow.down")
+              }
+              if media && current?.account.brand == .google {
+                Button {
+                  chat.files.append(f)
+                  typing = true
+                } label: {
+                  Label(isRussian ? "Как референс" : "Use as reference", systemImage: "plus")
+                }
+              }
+            }.buttonStyle(.borderless).foregroundStyle(.secondary)
+          }
+        } else {
+          file(f)
+        }
+      }
       if m.user {
         Text(m.text).textSelection(.enabled).font(.bimpy).lineSpacing(3).padding(.horizontal, 14)
           .padding(.vertical, 10).background(
             .primary.opacity(0.06), in: .rect(cornerRadius: 16))
       } else if m.text.isEmpty {
-        Text(tr(busy ? "Thinking…" : "No reply")).foregroundStyle(.secondary)
+        if m.files.isEmpty {
+          HStack {
+            if busy { ProgressView().controlSize(.small) }
+            Text(
+              busy
+                && (media
+                  || chat.messages.dropLast().last.map { Media.isImageRequest($0.text) } == true)
+                ? (isRussian ? "Создаю изображение…" : "Creating image…")
+                : tr(busy ? "Thinking…" : "No reply"))
+          }.foregroundStyle(.secondary)
+        }
       } else {
         MarkdownBody(text: m.text, open: { inspector = $0 })
       }
@@ -655,10 +673,20 @@ struct Conversation: View {
     if retry { store.retry = next.id }
     branch(next)
   }
+  func saveImage(_ file: Attachment) {
+    guard let bytes = Data(base64Encoded: file.body) else { return }
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = file.name
+    if panel.runModal() == .OK, let url = panel.url {
+      do { try bytes.write(to: url, options: .atomic) } catch { store.report(error) }
+    }
+  }
   func submit() {
     guard !busy else { return }
-    guard let c = current else {
+    guard current != nil else {
       if store.data.accounts.isEmpty {
+        sheet = .connections
+      } else if media {
         sheet = .connections
       } else if store.choices.isEmpty {
         sheet = .models
@@ -667,16 +695,31 @@ struct Conversation: View {
       }
       return
     }
-    if (c.account.brand.agent || c.account.brand == .apple)
-      && (chat.files.contains { $0.image }
-        || chat.messages.contains { $0.files.contains { $0.image } })
+    guard let c = recipient else {
+      store.error =
+        isRussian
+        ? "Эта модель не создаёт изображения. Выберите Codex, Antigravity или Gemini в медиастудии."
+        : "This model cannot generate images. Choose an image provider in Studio."
+      return
+    }
+    if (c.account.brand.agent || c.account.brand == .apple
+      || (wantsImage && c.account.brand == .open))
+      && chat.files.contains(where: \.image)
     {
       store.error = tr("Text only")
       return
     }
+    if wantsImage && chat.files.filter(\.image).count > 1 {
+      store.error =
+        isRussian
+        ? "Для этой генерации добавьте один референс."
+        : "Use one reference image for this generation."
+      return
+    }
     let defaults = UserDefaults.standard
     var lines = [String]()
-    if c.account.brand.paid && defaults.object(forKey: "confirm") as? Bool != false {
+    if c.account.brand.paid && (wantsImage || defaults.object(forKey: "confirm") as? Bool != false)
+    {
       lines.append(tr("This API request may incur charges."))
     }
     if ((!chat.messages.isEmpty && !chat.messages.contains { $0.source == c.account.id })
@@ -686,7 +729,7 @@ struct Conversation: View {
       lines.append(tr("Share history, attachments and project context with this connection?"))
     }
     if lines.isEmpty {
-      store.send(chat.id, c, effort)
+      sendNow()
     } else {
       warning = ([c.account.name + " · " + c.model] + lines).joined(separator: "\n\n")
     }
@@ -721,5 +764,63 @@ struct Conversation: View {
         store.report(error)
       }
     }
+  }
+}
+
+extension Conversation {
+  private var contextInspector: some View {
+    let plan = store.contextPlan(chat, for: current, excluding: contextOmissions)
+    return VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text(tr("Context Inspector")).font(.headline)
+        Spacer()
+        Button(tr("Done")) { showsContext = false }.keyboardShortcut(.defaultAction)
+      }
+      Text(tr("Only included items go into the next request. History is kept locally."))
+        .foregroundStyle(.secondary)
+      if let current { Text(current.account.name + " · " + current.model).fontWeight(.medium) }
+      Text(
+        tr("Estimated text tokens") + ": \(plan.approximateTextTokens)  ·  "
+          + tr("Images") + ": \(plan.imageCount)"
+      )
+      .foregroundStyle(.secondary)
+      List(plan.entries) { item in
+        HStack(alignment: .top, spacing: 12) {
+          if item.detail.isEmpty {
+            Text(tr(item.label)).fontWeight(.medium)
+          } else {
+            DisclosureGroup {
+              Text(item.detail).textSelection(.enabled).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+              VStack(alignment: .leading, spacing: 3) {
+                Text(tr(item.label)).fontWeight(.medium)
+                Text(String(item.detail.prefix(160))).lineLimit(1).foregroundStyle(.secondary)
+              }
+            }
+          }
+          Spacer(minLength: 8)
+          if item.required {
+            Text(tr(item.included ? "Included" : "Excluded")).foregroundStyle(.secondary)
+          } else {
+            Toggle(
+              tr("Allow in context"),
+              isOn: Binding(
+                get: { !contextOmissions.contains(item.id) },
+                set: { allowed in
+                  if allowed {
+                    contextOmissions.remove(item.id)
+                  } else {
+                    contextOmissions.insert(item.id)
+                  }
+                }
+              )
+            ).labelsHidden().accessibilityLabel(
+              tr(item.label) + ": " + String(item.detail.prefix(160)))
+            Text(tr(item.included ? "Included" : "Excluded")).foregroundStyle(.secondary)
+          }
+        }.padding(.vertical, 4)
+      }
+    }.padding(20).frame(minWidth: 560, minHeight: 420)
   }
 }

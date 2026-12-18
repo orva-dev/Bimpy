@@ -81,7 +81,8 @@ extension Choice {
           : account.brand == .agy ? "Agent" : account.brand.local ? "On this Mac" : "API")
   }
   func matches(_ s: String) -> Bool {
-    s.isEmpty || (model + " " + title + " " + family + " " + source).localizedCaseInsensitiveContains(s)
+    s.isEmpty
+      || (model + " " + title + " " + family + " " + source).localizedCaseInsensitiveContains(s)
   }
 }
 struct GeminiStar: Shape {
@@ -92,10 +93,14 @@ struct GeminiStar: Shape {
     let cy = rect.midY
     var p = Path()
     p.move(to: CGPoint(x: cx, y: rect.minY))
-    p.addQuadCurve(to: CGPoint(x: rect.maxX, y: cy), control: CGPoint(x: cx + w * 0.06, y: cy - h * 0.06))
-    p.addQuadCurve(to: CGPoint(x: cx, y: rect.maxY), control: CGPoint(x: cx + w * 0.06, y: cy + h * 0.06))
-    p.addQuadCurve(to: CGPoint(x: rect.minX, y: cy), control: CGPoint(x: cx - w * 0.06, y: cy + h * 0.06))
-    p.addQuadCurve(to: CGPoint(x: cx, y: rect.minY), control: CGPoint(x: cx - w * 0.06, y: cy - h * 0.06))
+    p.addQuadCurve(
+      to: CGPoint(x: rect.maxX, y: cy), control: CGPoint(x: cx + w * 0.06, y: cy - h * 0.06))
+    p.addQuadCurve(
+      to: CGPoint(x: cx, y: rect.maxY), control: CGPoint(x: cx + w * 0.06, y: cy + h * 0.06))
+    p.addQuadCurve(
+      to: CGPoint(x: rect.minX, y: cy), control: CGPoint(x: cx - w * 0.06, y: cy + h * 0.06))
+    p.addQuadCurve(
+      to: CGPoint(x: cx, y: rect.minY), control: CGPoint(x: cx - w * 0.06, y: cy - h * 0.06))
     p.closeSubpath()
     return p
   }
@@ -116,9 +121,7 @@ struct Logo: View {
     self.size = size
   }
   var body: some View {
-    if asset == "antigravity" {
-      EmptyView()
-    } else if asset == "gemini" {
+    if asset == "gemini" {
       ZStack {
         GeminiStar().fill(Color(0x3186FF))
         GeminiStar().fill(

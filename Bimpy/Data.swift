@@ -102,16 +102,22 @@ struct Message: Codable, Identifiable {
   var user: Bool
   var text: String, files: [Attachment] = []
   var brand: Brand? = nil, model = "", source: UUID? = nil
+  var createdAt: Date? = Date()
 }
 struct Project: Codable, Identifiable {
   var id = UUID()
   var name: String, instructions = "", model = "", files: [Attachment] = []
+  var memoryEnabled: Bool?
 }
 struct Chat: Codable, Identifiable {
   var id = UUID(), title = "", date = Date(), project: UUID? = nil, pinned = false,
     temporary = false, messages: [Message] = [], choice = "", summary = "", draft = "",
     files: [Attachment] = []
+  var mediaMode: String?
   var reasoning: String?
+  var digest: ConversationDigest?
+  var handoffSource: UUID?
+  var activeSkillIDs: Set<UUID>?
   var agentMode: String?
   var label: String { title.isEmpty ? tr("New chat") : title }
 }
@@ -132,7 +138,34 @@ struct DayUsage: Codable {
   var messages = 0
   var tokens: Int?
 }
+struct MemoryRecord: Codable, Identifiable {
+  var id = UUID()
+  var text = ""
+  var projectID: UUID?
+  var sourceChatID: UUID?
+  var pinned = false
+  var shareWithModels = false
+  var updatedAt = Date()
+
+  static func normalized(_ text: String) -> String {
+    text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
+  }
+
+  static func terms(_ text: String) -> Set<String> {
+    Set(
+      text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        .filter { $0.count >= 3 }.map(String.init))
+  }
+
+  func relevance(to terms: Set<String>) -> Int {
+    Self.terms(text).intersection(terms).count
+  }
+}
 struct Archive: Codable {
+  var memories: [MemoryRecord]?
+  var explicitMemoryCapture: Bool?
+  var skills: [BimpySkill]?
+
   var hidden: Set<String>?
   var activity: [Date: DayUsage]?
   var all: [Choice] { accounts.flatMap(\.options) }
