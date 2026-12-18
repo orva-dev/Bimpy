@@ -18,6 +18,7 @@ struct Conversation: View {
   @Environment(\.accessibilityVoiceOverEnabled) var voiceOver
   @Local private var showsContext = false
   @Local private var showsHandoff = false
+  @Local private var showsTeam = false
   @Local private var showsCouncil = false
   @Local private var followsLatest = true
   @Local private var contextOmissions: Set<String> = []
@@ -80,6 +81,10 @@ struct Conversation: View {
     }
     .onChange(of: chat.id) { contextOmissions = [] }
     .sheet(isPresented: $showsContext) { contextInspector }
+    .sheet(isPresented: $showsTeam) {
+      TeamLaunch(store: store, source: chat,
+        snapshot: CouncilSnapshot(store.contextPlan(chat, for: nil, excluding: contextOmissions)))
+    }
     .sheet(isPresented: $showsCouncil) {
       CouncilView(
         choices: store.choices,
@@ -133,6 +138,10 @@ struct Conversation: View {
         Button(tr("Context Inspector")) { showsContext = true }
         Button(tr("Memory Center")) { sheet = .memoryCenter }
         Button(tr("Skills Library")) { sheet = .skills }
+        if chat.project != nil && !chat.temporary {
+          Button(isRussian ? "Команда проекта" : "Project team") { showsTeam = true }
+            .disabled(busy || chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
         Button(tr("Council Mode")) { showsCouncil = true }
           .disabled(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
         Button(tr("Model Handoff")) { showsHandoff = true }
@@ -141,7 +150,7 @@ struct Conversation: View {
         Button(tr("Export Markdown")) { export() }
         Button(tr("Connections")) { sheet = .connections }
         Button(tr("New chat")) {
-          branch(Chat(temporary: quick, choice: chat.choice, mediaMode: chat.mediaMode))
+          branch(Chat(project: quick ? nil : chat.project, temporary: quick, choice: chat.choice, mediaMode: chat.mediaMode))
         }
         if media { Button(isRussian ? "Генерация видео" : "Generate video") { sheet = .studio } }
       } label: {
@@ -455,6 +464,9 @@ struct Conversation: View {
       if let p = store.data.projects.first(where: { $0.id == chat.project }) {
         HStack(spacing: 5) {
           Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(.blue)
+          if p.sharedContext == true && p.memoryEnabled != false && !chat.temporary {
+            Image(systemName: "person.2").help(isRussian ? "Общий контекст проекта" : "Shared project context")
+          }
           Text(p.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
           Button {
             chat.project = nil

@@ -67,7 +67,11 @@ struct SkillsLibrary: View {
   private var chat: Chat? { store.data.chats.first { $0.id == chatID } }
   private var activeIDs: Set<UUID> {
     guard let chat else { return [] }
-    return Set(BimpySkill.active(in: chat, from: skills).map(\.id))
+    var scoped = chat
+    if !chat.temporary, let project = store.data.projects.first(where: { $0.id == chat.project }) {
+      scoped.activeSkillIDs = (chat.activeSkillIDs ?? []).union(project.sharedSkills ?? [])
+    }
+    return Set(BimpySkill.active(in: scoped, from: skills).map(\.id))
   }
   private var visibleSkills: [BimpySkill] {
     skills.filter { tab != .active || activeIDs.contains($0.id) }
@@ -512,7 +516,8 @@ struct SkillsLibrary: View {
   private func contextControls(_ skill: BimpySkill) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       if let chat, skill.isAvailable(in: chat) {
-        let active = activeIDs.contains(skill.id)
+        let shared = !chat.temporary && store.data.projects.first { $0.id == chat.project }?.sharedSkills?.contains(skill.id) == true
+        let active = shared || activeIDs.contains(skill.id)
         HStack(alignment: .center) {
           VStack(alignment: .leading, spacing: 4) {
             Text(isRussian ? "Использовать в чате" : "Use in chat").font(
@@ -523,10 +528,13 @@ struct SkillsLibrary: View {
           Toggle(
             "",
             isOn: Binding(
-              get: { activeIDs.contains(skill.id) },
+              get: { active },
               set: { setActive($0, skill: skill) })
           )
-          .labelsHidden().toggleStyle(.switch).accessibilityLabel(tr("Active in this chat"))
+          .labelsHidden().toggleStyle(.switch).accessibilityLabel(tr("Active in this chat")).disabled(shared)
+        }
+        if shared {
+          Text(isRussian ? "Включено для всего проекта" : "Enabled for the entire project").foregroundStyle(.secondary)
         }
         if active {
           let plan = store.contextPlan(chat, for: store.choice(chat.choice), excluding: [])

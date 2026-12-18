@@ -304,3 +304,76 @@ struct CouncilView: View {
     return tr("Operation failed") + " (\((error as NSError).code))"
   }
 }
+
+@MainActor
+struct TeamLaunch: View {
+  @ObservedObject var store: Store
+  let source: Chat
+  let snapshot: CouncilSnapshot
+  @Environment(\.dismiss) private var dismiss
+  @State private var models = ["", ""]
+  @State private var roles = ["", ""]
+
+  private var members: [Choice] { models.compactMap { store.choice($0) } }
+  private var assignments: [String] { roles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }
+  private var ready: Bool {
+    members.count == models.count && Set(models).count == models.count
+      && !assignments.contains("") && Set(assignments.map { $0.lowercased() }).count == roles.count
+      && !source.temporary && source.project != nil && snapshot.canRun
+      && store.data.projects.contains { $0.id == source.project && $0.memoryEnabled != false && $0.sharedContext == true }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text(isRussian ? "Команда проекта" : "Project team").font(.title2.bold())
+      Text(source.draft).lineLimit(3).textSelection(.enabled)
+      Text(isRussian
+        ? "Каждая модель получит один и тот же текстовый контекст и свою задачу. Ответы появятся в отдельных чатах проекта. Изображения не отправляются."
+        : "Each model receives the same text context and its own task. Replies appear in separate project chats. Images are omitted.")
+        .foregroundStyle(.secondary)
+      ForEach(models.indices, id: \.self) { i in
+        HStack {
+          Picker("", selection: $models[i]) {
+            Text(isRussian ? "Выберите модель" : "Choose model").tag("")
+            ForEach(store.choices) { model in
+              Text(model.account.name + " · " + model.title).tag(model.id)
+            }
+          }.labelsHidden().frame(width: 235)
+          TextField(isRussian ? "Задача участника" : "Member task", text: $roles[i])
+            .textFieldStyle(.roundedBorder)
+        }
+      }
+      Button(models.count == 2 ? (isRussian ? "Добавить участника" : "Add member")
+        : (isRussian ? "Убрать третьего участника" : "Remove third member")) {
+        if models.count == 2 { models.append(""); roles.append("") }
+        else { models.removeLast(); roles.removeLast() }
+      }
+      Text(isRussian ? "Включите общий контекст в настройках проекта. Выберите разные модели и задачи. За API возможны списания."
+        : "Enable shared context in project settings. Choose distinct models and tasks. API charges may apply.")
+        .font(.callout).foregroundStyle(.secondary)
+      HStack {
+        Spacer()
+        Button(tr("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(isRussian ? "Запустить команду" : "Start team") { launch() }
+          .buttonStyle(.borderedProminent).disabled(!ready)
+      }
+    }.padding(24).frame(width: 650)
+      .onAppear { models[0] = source.choice }
+  }
+
+  private func launch() {
+    guard ready else { return }
+    for (model, task) in zip(members, assignments) {
+      let role = (isRussian ? "Твоя часть задачи: " : "Your part of the task: ") + task
+      let roster = zip(members, assignments).map { $0.title + " · " + $1 }.joined(separator: "\n")
+      let plan = snapshot.assigned(roster + "\n\n" + role)
+      let child = Chat(title: String(task.prefix(52)), project: source.project,
+        choice: model.id, summary: role, draft: plan.history.last?.text ?? "",
+        handoffSource: source.id, activeSkillIDs: source.activeSkillIDs)
+      store.data.chats.insert(child, at: 0)
+      store.send(child.id, model, "", excluding: [], snapshot: plan)
+    }
+    store.flush()
+    dismiss()
+  }
+}

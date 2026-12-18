@@ -20,3 +20,20 @@ struct CouncilSnapshot {
   var prompt: Prompt { Prompt(history: history, instructions: instructions) }
   var canRun: Bool { history.last != nil }
 }
+
+extension CouncilSnapshot {
+  func assigned(_ role: String) -> CouncilSnapshot {
+    var copy = history
+    if !copy.isEmpty {
+      copy[copy.count - 1].id = UUID()
+      copy[copy.count - 1].text += "\n\n" + role
+    }
+    return CouncilSnapshot(history: copy, instructions: instructions, omittedImageCount: omittedImageCount)
+  }
+
+  private init(history: [Message], instructions: String, omittedImageCount: Int) {
+    self.history = history
+    self.instructions = instructions
+    self.omittedImageCount = omittedImageCount
+  }
+}

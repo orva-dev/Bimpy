@@ -113,7 +113,7 @@ import UserNotifications
       textOnly: brand?.agent == true || brand == .apple,
       earlierTextBudget: UserDefaults.standard.object(forKey: "historyBytes") as? Int ?? 24000,
       memories: data.memories ?? [],
-      skills: data.skills ?? [])
+      skills: data.skills ?? [], siblings: data.chats)
   }
   var imageChoices: [Choice] {
     data.accounts.flatMap { c -> [Choice] in
@@ -128,7 +128,7 @@ import UserNotifications
     }
   }
   func send(
-    _ id: UUID, _ selected: Choice, _ effort: String, excluding: Set<String>, image: Bool = false
+    _ id: UUID, _ selected: Choice, _ effort: String, excluding: Set<String>, image: Bool = false, snapshot: CouncilSnapshot? = nil
   ) {
     guard let i = data.chats.firstIndex(where: { $0.id == id }), running[id] == nil,
       image ? imageChoices.contains(selected) : choices.contains(selected)
@@ -136,7 +136,9 @@ import UserNotifications
     var chat = data.chats[i]
     guard !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.files.isEmpty
     else { return }
-    let plan = contextPlan(chat, for: selected, excluding: excluding)
+    let plan = snapshot == nil ? contextPlan(chat, for: selected, excluding: excluding) : nil
+    let history = snapshot?.history ?? plan?.history ?? []
+    let instructions = snapshot?.instructions ?? plan?.instructions ?? ""
     if (selected.account.brand.agent || selected.account.brand == .apple
       || (image && selected.account.brand == .open))
       && chat.files.contains(where: \.image)
@@ -150,7 +152,7 @@ import UserNotifications
       ).replacingOccurrences(of: "\n", with: " ")
     }
     chat.digest = ConversationDigest.extract(from: chat.messages, previous: chat.digest)
-    if let user = plan.history.last {
+    if let user = history.last {
       chat.messages.append(user)
       let project = data.projects.first { $0.id == chat.project }
       if data.explicitMemoryCapture == true, project?.memoryEnabled != false,
@@ -167,11 +169,11 @@ import UserNotifications
     }
     let count = UsageCounter()
     let prompt = Prompt(
-      history: plan.history, instructions: plan.instructions,
+      history: history, instructions: instructions,
       counter: count, mode: chat.agentMode ?? "")
     let answer = Message(
       user: false, text: "", brand: selected.account.brand, model: selected.model,
-      source: selected.account.id)
+      source: selected.account.id, incomplete: true)
     chat.messages.append(answer)
     chat.draft = ""
     chat.files = []
@@ -213,6 +215,11 @@ import UserNotifications
           result.text.isEmpty && result.files.isEmpty
         {
           throw Issue.message("Empty response")
+        }
+        if let index = data.chats.firstIndex(where: { $0.id == id }),
+          let turn = data.chats[index].messages.firstIndex(where: { $0.id == answer.id }) {
+          data.chats[index].messages[turn].incomplete = false
+          data.chats[index].date = Date()
         }
         if selected.account.brand.agent { refreshQuota(selected.account, quiet: true) }
         if !chat.temporary { data.record(Date(), tokens: count.total) }

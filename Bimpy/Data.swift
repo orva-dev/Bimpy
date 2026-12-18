@@ -104,11 +104,14 @@ struct Message: Codable, Identifiable {
   var text: String, files: [Attachment] = []
   var brand: Brand? = nil, model = "", source: UUID? = nil
   var createdAt: Date? = Date()
+  var incomplete: Bool?
 }
 struct Project: Codable, Identifiable {
   var id = UUID()
   var name: String, instructions = "", model = "", files: [Attachment] = []
   var memoryEnabled: Bool?
+  var sharedContext: Bool? = true
+  var sharedSkills: Set<UUID>?
 }
 struct Chat: Codable, Identifiable {
   var id = UUID(), title = "", date = Date(), project: UUID? = nil, pinned = false,

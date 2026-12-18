@@ -18,7 +18,7 @@ struct ContextPlan {
 
   static func make(
     chat: Chat, project: Project?, excluding: Set<String> = [], textOnly: Bool,
-    earlierTextBudget: Int = 24_000, memories: [MemoryRecord] = [], skills: [BimpySkill] = []
+    earlierTextBudget: Int = 24_000, memories: [MemoryRecord] = [], skills: [BimpySkill] = [], siblings: [Chat] = []
   ) -> ContextPlan {
     let project = project?.id == chat.project ? project : nil
     var entries: [Entry] = []
@@ -42,7 +42,7 @@ struct ContextPlan {
     }
     instruction("project-instructions", "Project instructions", project?.instructions ?? "")
     instruction("chat-summary", "Context summary", chat.summary)
-    let digestSource = chat.messages.filter { !excluding.contains("message-" + $0.id.uuidString) }
+    let digestSource = chat.messages.filter { $0.incomplete != true && !excluding.contains("message-" + $0.id.uuidString) }
     if let digest = ConversationDigest.extract(from: digestSource, previous: chat.digest) {
       let id = "conversation-digest"
       let included = admit(digest.text.utf8.count + 48, id: id)
@@ -52,6 +52,34 @@ struct ContextPlan {
           detail: digest.text, included: included))
       if included {
         references.append(Attachment(name: tr("Earlier conversation digest"), body: digest.text))
+      }
+    }
+    if let project, project.sharedContext == true, project.memoryEnabled != false, !chat.temporary {
+      var allowance = min(3600, remaining / 4)
+      let terms = MemoryRecord.terms(chat.draft)
+      let peers = siblings.filter {
+        $0.id != chat.id && $0.project == project.id && !$0.temporary && !$0.messages.isEmpty
+      }.sorted { $0.date > $1.date }
+      let ranked = peers.prefix(64).map { peer -> (Chat, Int) in
+        let sample = peer.messages.suffix(4).map { String($0.text.prefix(400)) }.joined(separator: " ")
+        return (peer, MemoryRecord.terms(peer.title + " " + sample).intersection(terms).count)
+      }.sorted { $0.1 > $1.1 }
+      for (peer, _) in ranked.prefix(4) {
+        guard let last = peer.messages.lastIndex(where: { !$0.user && $0.incomplete != true && !$0.text.isEmpty })
+        else { continue }
+        let turns = peer.messages[...last].filter { $0.incomplete != true && !$0.text.isEmpty }
+        var seen = Set<UUID>()
+        let sample = (Array(turns.prefix(1)) + Array(turns.suffix(2))).filter { seen.insert($0.id).inserted }
+        let name = (isRussian ? "Чат проекта" : "Project chat") + " · " + String(peer.label.prefix(48))
+        let text = ConversationDigest.excerpts(sample, maxPerMessage: 155)
+        let bytes = name.utf8.count + text.utf8.count + 48
+        let id = "peer-" + peer.id.uuidString
+        let included = bytes <= allowance && admit(bytes, id: id)
+        entries.append(.init(id: id, label: name, detail: text, included: included))
+        if included {
+          allowance -= bytes
+          references.append(Attachment(name: name, body: text))
+        }
       }
     }
     for file in project?.files ?? [] {
@@ -64,7 +92,11 @@ struct ContextPlan {
       if included { references.append(file) }
     }
 
-    for skill in BimpySkill.active(in: chat, from: skills) {
+    var scopedChat = chat
+    if !chat.temporary {
+      scopedChat.activeSkillIDs = (chat.activeSkillIDs ?? []).union(project?.sharedSkills ?? [])
+    }
+    for skill in BimpySkill.active(in: scopedChat, from: skills) {
       let id = "skill-" + skill.id.uuidString
       let included = admit(skill.markdown.utf8.count + skill.name.utf8.count + 48, id: id)
       entries.append(
@@ -124,7 +156,7 @@ struct ContextPlan {
       }
     }
 
-    for original in chat.messages.reversed() where !original.text.isEmpty || !original.files.isEmpty
+    for original in chat.messages.reversed() where original.incomplete != true && (!original.text.isEmpty || !original.files.isEmpty)
     {
       var message = original
       if textOnly { message.files.removeAll(where: \.image) }

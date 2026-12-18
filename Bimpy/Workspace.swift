@@ -44,6 +44,9 @@ struct Workspace: View {
   var chat: Chat {
     store.data.chats.first { $0.id == selected } ?? store.data.chats.first ?? Chat()
   }
+  var currentProject: UUID? {
+    destination == .conversation && selected != nil && !chat.temporary ? chat.project : nil
+  }
   func update(_ id: UUID, _ body: (inout Chat) -> Void) {
     if let i = store.data.chats.firstIndex(where: { $0.id == id }) { body(&store.data.chats[i]) }
   }
@@ -158,7 +161,7 @@ struct Workspace: View {
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: .newChat)) { note in
-      if !splash, (note.object as? NSWindow) === window { start(nil, quick) }
+      if !splash, (note.object as? NSWindow) === window { start(quick ? nil : currentProject, quick) }
     }
     .background {
       Group {
@@ -355,7 +358,7 @@ struct Workspace: View {
       }
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 2) {
-          nav(tr("New chat"), "square.and.pencil") { start() }
+          nav(tr("New chat"), "square.and.pencil") { start(currentProject) }
           HStack(spacing: 0) {
             nav(
               isRussian ? "Медиастудия" : "Studio", "photo.on.rectangle",
@@ -576,7 +579,7 @@ struct Workspace: View {
         sheet = nil
         DispatchQueue.main.async {
           switch cmd {
-          case "New chat": start()
+          case "New chat": start(currentProject)
           case "Temporary chat": start(nil, true)
           case "Switch model":
             returnToChat()
@@ -661,6 +664,31 @@ struct ProjectForm: View {
     VStack(alignment: .leading, spacing: 16) {
       TextField(tr("Project name"), text: $project.name).font(.bimpy)
       TextField(tr("Instructions"), text: $project.instructions, axis: .vertical).lineLimit(4...9)
+      Toggle(isRussian ? "Общий контекст чатов проекта" : "Share context across project chats",
+        isOn: Binding(get: { project.sharedContext == true }, set: { project.sharedContext = $0 }))
+        .disabled(project.memoryEnabled == false)
+      Text(project.memoryEnabled == false
+        ? (isRussian ? "Сначала включите память проекта." : "Enable project memory first.")
+        : (isRussian ? "Модели получат короткие выдержки из других чатов проекта. Проверьте их в инспекторе контекста." : "Models receive excerpts from other project chats. Review them in Context Inspector."))
+        .font(.caption).foregroundStyle(.secondary)
+      let available = (store.data.skills ?? []).filter { $0.enabled && ($0.projectID == nil || $0.projectID == project.id) }
+      if !available.isEmpty {
+        DisclosureGroup(isRussian ? "Навыки для всех чатов" : "Skills for all chats") {
+          ScrollView {
+            VStack(alignment: .leading) {
+              ForEach(available) { skill in
+                Toggle(skill.name, isOn: Binding(
+                  get: { project.sharedSkills?.contains(skill.id) == true },
+                  set: { enabled in
+                    var ids = project.sharedSkills ?? []
+                    if enabled { ids.insert(skill.id) } else { ids.remove(skill.id) }
+                    project.sharedSkills = ids
+                  }))
+              }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+          }.frame(maxHeight: 120)
+        }
+      }
       Picker(tr("Default model"), selection: $project.model) {
         Text(tr("None")).tag("")
         ForEach(store.choices) { m in
