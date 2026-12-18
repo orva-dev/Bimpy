@@ -5,7 +5,7 @@ struct Preferences: View {
   @ObservedObject var store: Store
   @AppStorage("lang") var lang = ""
   @AppStorage("prefer") var prefer = ""
-  @AppStorage("confirm") var confirm = true
+  @AppStorage("confirm") var confirm = false
   @AppStorage("private") var privacy = true
   @AppStorage("notify") var notify = false
   @AppStorage("theme") var theme = ""
@@ -522,7 +522,7 @@ struct Preferences: View {
     job = Task {
       defer { if !Task.isCancelled { job = nil } }
       do {
-        let secret = refresh ? (c.brand.paid ? try Vault.read(c.id) : "") : key
+        let secret = refresh ? (c.brand.paid ? try Vault.read(c.id, allowInteraction: true) : "") : key
         let found = try await c.brand.adapter.discover(c, secret)
         try Task.checkCancellation()
         if refresh {

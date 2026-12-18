@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SQLite3
 import Security
 import SwiftUI
@@ -235,11 +236,22 @@ enum Vault {
       kSecAttrAccount as String: id.uuidString,
     ]
   }
-  static func read(_ id: UUID) throws -> String {
+  static func read(_ id: UUID, allowInteraction: Bool = false) throws -> String {
     var q = query(id)
+    // Only an explicit connection refresh may ask for Keychain authorization.
+    if !allowInteraction {
+      let context = LAContext()
+      context.interactionNotAllowed = true
+      q[kSecUseAuthenticationContext as String] = context
+    }
     var item: CFTypeRef?
     q[kSecReturnData as String] = true
     let code = SecItemCopyMatching(q as CFDictionary, &item)
+    if code == errSecInteractionNotAllowed {
+      throw Issue.message(isRussian
+        ? "Нет доступа к ключу API. В настройках подключения нажмите «Обновить» и разрешите доступ."
+        : "API key access is blocked. Click Refresh in connection settings to authorize access.")
+    }
     if code == errSecItemNotFound { return "" }
     guard code == errSecSuccess, let d = item as? Data, let key = String(data: d, encoding: .utf8)
     else { throw Issue.message("Keychain unavailable") }

@@ -718,7 +718,7 @@ struct Conversation: View {
     }
     let defaults = UserDefaults.standard
     var lines = [String]()
-    if c.account.brand.paid && (wantsImage || defaults.object(forKey: "confirm") as? Bool != false)
+    if c.account.brand.paid && defaults.bool(forKey: "confirm")
     {
       lines.append(tr("This API request may incur charges."))
     }
