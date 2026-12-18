@@ -53,19 +53,15 @@ Bimpy объединяет CLI-подписки (**Antigravity**, **ChatGPT · C
 | `⌘ ,` | Настройки |
 | `Enter` / `⇧ Enter` | Отправить / Новая строка |
 
-## Сборка из исходников
+## Скачать
 
-Требуется **macOS 15+** (Apple Silicon) и **Xcode 16+**.
+Свежий `Bimpy-x.y.z.dmg` лежит в [Releases](https://github.com/orva-dev/Bimpy/releases/latest). Открой образ и перетащи **Bimpy** в **Программы**.
 
-```bash
-git clone https://github.com/ORVA-dev/Bimpy.git
-cd Bimpy
-xcodebuild -project Bimpy.xcodeproj -scheme Bimpy -configuration Release build
-```
+Сборка подписана локально (без Developer ID и нотаризации). При первом запуске нажми на приложение правой кнопкой → **Открыть**.
 
-Или откройте `Bimpy.xcodeproj` в Xcode, выберите схему `Bimpy` на **My Mac** и нажмите `⌘ R`.
+## Разработка
 
-Запуск базовых тестов:
+Исходники лежат в `Bimpy/`. Тесты ядра запускаются без проектных файлов Xcode:
 
 ```bash
 bash Tests/run.sh

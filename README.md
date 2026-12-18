@@ -53,19 +53,15 @@ See [PROVIDERS.md](PROVIDERS.md) for setup details and endpoints.
 | `⌘ ,` | Settings |
 | `Enter` / `⇧ Enter` | Send / New line |
 
-## Build from Source
+## Download
 
-Requires **macOS 15+** (Apple Silicon) and **Xcode 16+**.
+Grab the latest `Bimpy-x.y.z.dmg` from [Releases](https://github.com/orva-dev/Bimpy/releases/latest), open it and drag **Bimpy** into **Applications**.
 
-```bash
-git clone https://github.com/ORVA-dev/Bimpy.git
-cd Bimpy
-xcodebuild -project Bimpy.xcodeproj -scheme Bimpy -configuration Release build
-```
+The build is ad-hoc signed (no Developer ID / notarization yet). On first launch, right-click the app → **Open**.
 
-Or open `Bimpy.xcodeproj` in Xcode, select the `Bimpy` scheme on **My Mac**, and press `⌘ R`.
+## Contributing
 
-To run the core test suite:
+Sources live in `Bimpy/`. Core logic tests run without Xcode project files:
 
 ```bash
 bash Tests/run.sh

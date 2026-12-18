@@ -9,3 +9,4 @@ xcuserdata/
 *.dmg
 .DS_Store
 .swiftpm/
+*.xcodeproj/
